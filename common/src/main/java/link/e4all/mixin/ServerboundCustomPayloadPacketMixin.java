@@ -30,15 +30,22 @@ public class ServerboundCustomPayloadPacketMixin {
     private static void e4all$captureVoicePayload(@Coerce Object id, FriendlyByteBuf buf,
                                                   CallbackInfoReturnable<CustomPacketPayload> cir) {
         try {
-            if (!VoiceControlPayload.isOwnChannel(id)) return;
-            byte[] data = VoiceControlPayload.readRemaining(new FriendlyByteBuf(buf.slice()));
-            VoiceControlPayload.PENDING.set(data);
-            VoiceControlPayload.enqueuePendingServer(data);
+            VoiceControlPayload.beginCapture(id, buf);
         } catch (Throwable t) {
             if (!e4all$captureWarned) {
                 e4all$captureWarned = true;
                 link.e4all.E4allClient.LOGGER.warn("e4all voice: serverbound voice payload capture failed (further failures stay silent)", t);
             }
+        }
+    }
+
+    @Inject(method = "readPayload",
+            at = @At("RETURN"), require = 0)
+    private static void e4all$finishCaptureVoicePayload(@Coerce Object id, FriendlyByteBuf buf,
+                                                        CallbackInfoReturnable<CustomPacketPayload> cir) {
+        try {
+            VoiceControlPayload.finishCapture(cir.getReturnValue());
+        } catch (Throwable ignored) {
         }
     }
 

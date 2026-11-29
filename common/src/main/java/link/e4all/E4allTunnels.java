@@ -4,7 +4,6 @@ import io.netty.channel.Channel;
 import link.e4all.dialtone.DialtoneChannel;
 import net.minecraft.network.Connection;
 
-import java.lang.reflect.Field;
 import java.util.Collections;
 import java.util.Set;
 
@@ -42,13 +41,9 @@ public final class E4allTunnels {
     }
 
     private static Channel channelOf(Connection connection) {
-        try {
-            Field field = Connection.class.getDeclaredField("channel");
-            field.setAccessible(true);
-            Object value = field.get(connection);
-            return value instanceof Channel ch ? ch : null;
-        } catch (Throwable ignored) {
-            return null;
+        if (connection instanceof DialtoneConnectionExtensions ext) {
+            return ext.e4mc$channel();
         }
+        return null;
     }
 }

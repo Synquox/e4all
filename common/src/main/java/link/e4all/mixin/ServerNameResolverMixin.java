@@ -2,6 +2,7 @@ package link.e4all.mixin;
 
 import link.e4all.Config;
 import link.e4all.E4allClient;
+import link.e4all.NetDns;
 import link.e4all.SmugglersInetSocketAddress;
 import link.e4all.TicketSmuggler;
 import link.e4all.voice.VoiceBridge;
@@ -17,17 +18,12 @@ import javax.naming.directory.Attributes;
 import javax.naming.directory.DirContext;
 import javax.naming.directory.InitialDirContext;
 import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.Hashtable;
 import java.util.Optional;
 
 @Mixin(ServerNameResolver.class)
 public class ServerNameResolverMixin {
-    @Unique
-    private static final HttpClient E4ALL_HTTP_CLIENT = HttpClient.newHttpClient();
     @ModifyArg(method = "<clinit>", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/multiplayer/resolver/ServerNameResolver;<init>(Lnet/minecraft/client/multiplayer/resolver/ServerAddressResolver;Lnet/minecraft/client/multiplayer/resolver/ServerRedirectHandler;Lnet/minecraft/client/multiplayer/resolver/AddressCheck;)V"), index = 1, require = 0)
     private static ServerRedirectHandler addDialtoneRedirectHandler(ServerRedirectHandler innerHandler) {
         DirContext dirContext;
@@ -48,7 +44,56 @@ public class ServerNameResolverMixin {
                     return inner;
                 } if (inner.isPresent()) {
                     return inner;
-                } else if (serverAddress.getPort() == 25565) {
+                }
+                String rawHost = serverAddress.getHost();
+                if (rawHost != null) {
+                    String cleanHost = rawHost.trim();
+                    if (cleanHost.startsWith("v1_")) {
+                        e4all$smuggleTicket(serverAddress, cleanHost.substring(3));
+                        return Optional.of(serverAddress);
+                    }
+                    String normalizedCode = e4all$normalizeShortCode(cleanHost);
+                    if (normalizedCode != null) {
+                        link.e4all.DialtoneTicketCache.Lookup cached = link.e4all.DialtoneTicketCache.fresh(normalizedCode);
+                        if (cached != null) {
+                            if (cached.hasTicket()) {
+                                e4all$smuggleTicket(serverAddress, cached.ticket);
+                                return Optional.of(serverAddress);
+                            }
+                            return Optional.empty();
+                        }
+                        String serviceUrl = Config.INSTANCE.inviteCodeServiceUrl.value();
+                        if (serviceUrl != null && !serviceUrl.isBlank()) {
+                            try {
+                                URI resolveUri = URI.create(serviceUrl.replaceAll("/+$", "") + "/api/v1/codes/" + normalizedCode);
+                                NetDns.Response response = NetDns.httpFetch(resolveUri, Duration.ofSeconds(5));
+                                if (response.status == 200) {
+                                    com.google.gson.JsonObject json = new com.google.gson.Gson().fromJson(response.body, com.google.gson.JsonObject.class);
+                                    if (json != null && json.has("invite")) {
+                                        String ticket = json.get("invite").getAsString();
+                                        if (ticket != null) {
+                                            if (ticket.startsWith("v1_")) {
+                                                ticket = ticket.substring(3);
+                                            }
+                                            link.e4all.DialtoneTicketCache.putTicket(normalizedCode, ticket);
+                                            e4all$smuggleTicket(serverAddress, ticket);
+                                            return Optional.of(serverAddress);
+                                        }
+                                    }
+                                } else if (response.status == 404) {
+                                    link.e4all.DialtoneTicketCache.putNoTicket(normalizedCode);
+                                    E4allClient.LOGGER.debug("e4all: short code '{}' not found or expired", normalizedCode);
+                                } else {
+                                    E4allClient.LOGGER.warn("e4all: Failed to resolve short code '{}': HTTP {}", normalizedCode, response.status);
+                                }
+                            } catch (Throwable t) {
+                                E4allClient.LOGGER.warn("e4all: Failed to resolve short code '{}'", normalizedCode, t);
+                            }
+                        }
+                        return Optional.empty();
+                    }
+                }
+                if (serverAddress.getPort() == 25565) {
                     // skip dns txt lookup for raw ips since they wont have txt records
                     String host = serverAddress.getHost();
                     if (host != null && (host.matches("^\\d{1,3}(\\.\\d{1,3}){3}$") || host.startsWith("[") || host.contains(":"))) {
@@ -76,24 +121,21 @@ public class ServerNameResolverMixin {
                                         }
                                         return Optional.empty();
                                     }
-                                    var request = HttpRequest
-                                            .newBuilder(new URI("https", resolverAddr, "/.well-known/dialtone_ticket/" + host, null))
-                                            .timeout(Duration.ofSeconds(5))
-                                            .build();
-                                    E4allClient.LOGGER.debug("req: {}", request);
-                                    var response = E4ALL_HTTP_CLIENT.send(request, HttpResponse.BodyHandlers.ofString());
-                                    E4allClient.LOGGER.debug("resp: {}", response);
-                                    if (response.statusCode() == 200 && response.body().startsWith("v1_")) {
-                                        String ticket = response.body().substring(3);
+                                    URI ticketUri = new URI("https", resolverAddr, "/.well-known/dialtone_ticket/" + host, null);
+                                    E4allClient.LOGGER.debug("req: {}", ticketUri);
+                                    NetDns.Response response = NetDns.httpFetch(ticketUri, Duration.ofSeconds(5));
+                                    E4allClient.LOGGER.debug("resp: status={}", response.status);
+                                    if (response.status == 200 && response.body.startsWith("v1_")) {
+                                        String ticket = response.body.substring(3);
                                         link.e4all.DialtoneTicketCache.putTicket(host, ticket);
                                         e4all$smuggleTicket(serverAddress, ticket);
                                         return Optional.of(serverAddress);
-                                    } else if (response.statusCode() == 404) {
+                                    } else if (response.status == 404) {
                                         // 404 just means the host has no dialtone endpoint (e.g. android), the link is not expired
                                         link.e4all.DialtoneTicketCache.putNoTicket(host);
                                         E4allClient.LOGGER.debug("e4all: no Dialtone ticket for '{}' (HTTP 404), using the relay", host);
                                     } else {
-                                        E4allClient.LOGGER.warn("e4all: Unexpected ticket response for '{}': HTTP {} (expected 200 or 404)", host, response.statusCode());
+                                        E4allClient.LOGGER.warn("e4all: Unexpected ticket response for '{}': HTTP {} (expected 200 or 404)", host, response.status);
                                     }
                                 }
                             }
@@ -114,7 +156,15 @@ public class ServerNameResolverMixin {
     private Optional<ResolvedServerAddress> resolveBogus(ServerAddressResolver instance, ServerAddress serverAddress) {
         var smuggledTicket = ((TicketSmuggler) (Object) serverAddress).e4mc$getSmuggledTicket();
         if (smuggledTicket != null) {
-            return instance.resolve(serverAddress).map(addr -> ResolvedServerAddress.from(new SmugglersInetSocketAddress(addr.asInetSocketAddress(), smuggledTicket)));
+            Optional<ResolvedServerAddress> resolved = instance.resolve(serverAddress);
+            java.net.InetSocketAddress socketAddress = resolved
+                    .map(ResolvedServerAddress::asInetSocketAddress)
+                    .orElseGet(() -> new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), serverAddress.getPort()));
+            return Optional.of(ResolvedServerAddress.from(new SmugglersInetSocketAddress(socketAddress, smuggledTicket)));
+        }
+        String host = serverAddress.getHost();
+        if (host != null && (host.trim().startsWith("v1_") || e4all$normalizeShortCode(host) != null)) {
+            return Optional.empty();
         }
         return instance.resolve(serverAddress);
     }
@@ -123,5 +173,38 @@ public class ServerNameResolverMixin {
     private static void e4all$smuggleTicket(ServerAddress serverAddress, String ticket) {
         ((TicketSmuggler) (Object) serverAddress).e4mc$setSmuggledTicket(ticket);
         VoiceBridge.setPendingDialtoneTicket(ticket);
+    }
+
+    @Unique
+    public static String e4all$normalizeShortCode(String host) {
+        if (host == null || host.indexOf('.') >= 0 || host.indexOf(':') >= 0) {
+            return null;
+        }
+        String trimmed = host.trim();
+        boolean hasSeparator = trimmed.indexOf('-') >= 0 || trimmed.indexOf(' ') >= 0;
+        String s = trimmed.replace("-", "").replace(" ", "");
+        if (s.length() != 8) {
+            return null;
+        }
+        boolean hasDigit = false;
+        StringBuilder sb = new StringBuilder(9);
+        for (int i = 0; i < 8; i++) {
+            if (i == 4) sb.append('-');
+            char c = Character.toUpperCase(s.charAt(i));
+            if (c == 'O') c = '0';
+            else if (c == 'I' || c == 'L') c = '1';
+            if (c >= '0' && c <= '9') {
+                hasDigit = true;
+                sb.append(c);
+            } else if (c >= 'A' && c <= 'Z' && c != 'U') {
+                sb.append(c);
+            } else {
+                return null;
+            }
+        }
+        if (!hasSeparator && !hasDigit) {
+            return null;
+        }
+        return sb.toString();
     }
 }

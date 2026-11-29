@@ -1,0 +1,23 @@
+{
+    "text.e4all_minecraft.domainAssigned": "Локальный сервер размещен на домене [%s]",
+    "text.e4all_minecraft.closeServer": "Локальный сервер больше не является общедоступным",
+    "text.e4all_minecraft.serverAlreadyClosed": "Локальный сервер не является общедоступным",
+    "text.e4all_minecraft.clickToStop": " (Нажмите здесь, чтобы остановить)",
+    "text.e4all_minecraft.error": "В e4all произошла ошибка",
+    "text.e4all_minecraft.doctor.start": "Собираем данные для диагностики. Пожалуйста, подождите.",
+    "text.e4all_minecraft.poisonpill.badurl": "e4all был скачан из неизвестного источника. Эта версия может быть устаревшей или изменённой.",
+    "text.e4all_minecraft.offlineMode": "Online Mode: ",
+    "text.e4all_minecraft.offlineModeEnabled": "Офлайн-режим включен - пиратские клиенты теперь могут подключаться",
+    "text.e4all_minecraft.offlineModeDisabled": "Офлайн-режим выключен - требуется аутентификация Microsoft",
+    "text.e4all_minecraft.offlineModeWarning": "⚠ ВНИМАНИЕ: Офлайн-режим включен! Аутентификация отключена, поэтому любой желающий может зайти под любым именем. Это действие нельзя отменить для текущей сессии.",
+    "text.e4all_minecraft.offlineModeOn": "ON",
+    "text.e4all_minecraft.offlineModeOff": "OFF",
+    "text.e4all_minecraft.onlineMode": "Online Mode: ",
+    "text.e4all_minecraft.onlineModeTrue": "True",
+    "text.e4all_minecraft.onlineModeFalse": "False (Offline)",
+    "text.e4all_minecraft.hiddenDomain": "скрыто, нажмите чтобы скопировать",
+    "text.e4all_minecraft.restartingRelay": "e4all: Перезапуск релейного соединения...",
+    "text.e4all_minecraft.error.noActiveSession": "e4all: Нет активной сессии для перезапуска.",
+    "text.e4all_minecraft.offlineModeNote": "Примечание: Это изменение применяется только к новым подключениям.",
+    "text.e4all_minecraft.error.nativeLoadFailed": "e4all: Failed to load native library. This platform may not be supported. Run /e4all doctor for details."
+}

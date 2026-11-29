@@ -4,8 +4,7 @@ import io.netty.channel.ChannelHandler;
 import io.netty.channel.EventLoopGroup;
 import link.e4all.Config;
 import link.e4all.E4allClient;
-import link.e4all.QuiclimeSession;
-import link.e4all.ServerStartupTracker;
+import link.e4all.SessionManager;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.network.ServerConnectionListener;
 import org.spongepowered.asm.mixin.Mixin;
@@ -55,11 +54,37 @@ public abstract class ServerConnectionListenerMixin {
         }
 
         if (link.e4all.AndroidDetector.isAndroid() && !link.e4all.AndroidNatives.hasQuicheNative()) {
+            java.util.concurrent.CompletableFuture<Boolean> prep = link.e4all.AndroidNatives.preparation();
+            if (prep != null && !prep.isDone()) {
+                try {
+                    prep.get(20, java.util.concurrent.TimeUnit.SECONDS);
+                } catch (Throwable ignored) {}
+            }
+        }
+
+        if (link.e4all.AndroidDetector.isAndroid() && !link.e4all.AndroidNatives.hasQuicheNative()) {
             link.e4all.E4allClient.LOGGER.warn("e4all: Android detected but no Bionic QUIC native is available, relay hosting disabled. Detection: {}", link.e4all.AndroidDetector.detect().reason());
             if (link.e4all.Agnos.isClient()) {
-                link.e4all.Mirror.addMessage(link.e4all.Mirror.translatable("text.e4all_minecraft.android.noNative"));
+                link.e4all.AndroidNatives.reportUnavailable();
             }
             return;
+        }
+
+        if (!link.e4all.AndroidDetector.isAndroid() && !link.e4all.natives.DesktopNatives.usesUpstreamLoader()) {
+            java.util.concurrent.CompletableFuture<?> prep = link.e4all.natives.DesktopNatives.preparation();
+            if (prep != null && !prep.isDone()) {
+                try {
+                    prep.get(20, java.util.concurrent.TimeUnit.SECONDS);
+                } catch (Throwable ignored) {}
+            }
+            if (link.e4all.natives.DesktopNatives.requiresQuicheNative() && !link.e4all.natives.DesktopNatives.hasQuicheNative()) {
+                link.e4all.E4allClient.LOGGER.warn("e4all: Windows ARM64 QUIC native is unavailable, relay hosting disabled.");
+                if (link.e4all.Agnos.isClient()) {
+                    link.e4all.Mirror.addMessage(link.e4all.Mirror.translatable(
+                            "text.e4all_minecraft.desktop.arm64QuicUnavailable"));
+                }
+                return;
+            }
         }
 
         if (!Config.INSTANCE.hostEnabled.value()) {
@@ -67,54 +92,16 @@ public abstract class ServerConnectionListenerMixin {
         }
 
         MinecraftServer server = ((ServerConnectionListener) (Object) this).getServer();
-
-        synchronized (E4allClient.SESSION_LOCK) {
-            QuiclimeSession existing = E4allClient.session;
-
-            if (existing != null && existing.ownsServer(server)
-                    && (existing.state == QuiclimeSession.State.STARTING
-                        || existing.state == QuiclimeSession.State.STARTED)) {
-                E4allClient.LOGGER.info("e4all: relay session already active for this world (state: {}), keeping it",
-                        existing.state);
-                return;
-            }
-
-            if (existing != null) {
-                E4allClient.LOGGER.info("e4all: dropping stale relay session (state: {}, owns this world: {}), starting the new one",
-                        existing.state, existing.ownsServer(server));
-                E4allClient.session = null;
-                existing.stop(); // asynchronous, never blocks the server thread
-            }
-
-            QuiclimeSession session = new QuiclimeSession(childHandler, group, server, i);
-            E4allClient.session = session;
-            E4allClient.LOGGER.info("e4all: starting a relay session for the current world ({})",
-                    ServerStartupTracker.describe(server));
-            long readyTimeout = 0L;
-            try {
-                readyTimeout = Config.INSTANCE.loginReadyTimeoutMs.value();
-            } catch (Throwable ignored) {}
-            E4allClient.LOGGER.info("e4all: guest logins are admitted once this world is ticking, "
-                    + "owns the tunnel and has a player in it (login ready timeout: {} ms)", readyTimeout);
-            session.startAsync();
-        }
+        SessionManager.startForServer(childHandler, group, server, i);
     }
 
     @Inject(method = "stop", at = @At(value = "HEAD"), require = 0)
     private void interceptStop(CallbackInfo ci) {
         MinecraftServer server = ((ServerConnectionListener) (Object) this).getServer();
-        synchronized (E4allClient.SESSION_LOCK) {
-            QuiclimeSession session = E4allClient.session;
-            if (session == null) return;
-            if (!session.ownsServer(server)) {
-                E4allClient.LOGGER.info("e4all: listener of another world stopped, keeping the active relay session");
-                return;
-            }
-            if (session.state != QuiclimeSession.State.STOPPED) {
-                E4allClient.LOGGER.info("e4all: world listener stopping, tearing down the relay session");
-                session.stop();
-            }
-            E4allClient.SESSION_LOCK.notifyAll();
-        }
+        SessionManager.stopIfOwns(
+                server,
+                "e4all: world listener stopping, tearing down the relay session",
+                "e4all: listener of another world stopped, keeping the active relay session"
+        );
     }
 }

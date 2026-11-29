@@ -7,10 +7,13 @@
   "mixins": [
     "BanListCommandsMixin",
     "BanPlayerCommandsMixin",
+    "CommandsLegacyMixin",
+    "CommandsModernMixin",
     "CustomPayloadDispatchCodecMixin",
     "ConnectionMixin",
     "DiscardedPayloadMixin",
     "IdDispatchCodecMixin",
+    "LanguageMixin",
     "MinecraftServerMixin",
     "PardonCommandMixin",
     "ServerboundCustomPayloadPacketMixin",
@@ -19,14 +22,8 @@
     "ServerCommonPacketListenerImplMixin",
     "ServerConnectionListenerMixin",
     "ServerLoginPacketListenerImplMixin",
+    "ServerPlayerMixin",
     "WhitelistCommandMixin",
-    "ncr.MixinConnection",
-    "ncr.MixinPlayerList",
-    "ncr.MixinPlayerListLegacy",
-    "ncr.MixinServerGamePacketListenerImpl",
-    "ncr.MixinServerboundChatCommandPacket",
-    "ncr.MixinServerboundChatPacket",
-    "ncr.MixinServerboundChatSessionUpdatePacket",
     "PlayerListMixin"
   ],
   "injectors": {
@@ -46,7 +43,5 @@
     "ShareToLanScreenMixin",
     "WorldOptionsScreenMixin"
   ],
-  "server": [
-    "ncr.MixinDedicatedServer"
-  ]
+  "server": []
 }

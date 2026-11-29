@@ -19,10 +19,16 @@ public class DiscardedPayloadMixin {
     private static void e4all$captureVoicePayload(int maxSize, @Coerce Object id, FriendlyByteBuf buf,
                                                   CallbackInfoReturnable<DiscardedPayload> cir) {
         try {
-            if (!VoiceControlPayload.isOwnChannel(id)) return;
-            byte[] data = VoiceControlPayload.readRemaining(new FriendlyByteBuf(buf.slice()));
-            VoiceControlPayload.PENDING.set(data);
-            VoiceControlPayload.enqueuePendingServer(data);
+            VoiceControlPayload.beginCapture(id, buf);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @Inject(method = "lambda$codec$1", at = @At("RETURN"), require = 0, remap = false)
+    private static void e4all$finishCaptureVoicePayload(int maxSize, @Coerce Object id, FriendlyByteBuf buf,
+                                                        CallbackInfoReturnable<DiscardedPayload> cir) {
+        try {
+            VoiceControlPayload.finishCapture(cir.getReturnValue());
         } catch (Throwable ignored) {
         }
     }

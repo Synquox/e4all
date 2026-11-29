@@ -18,3 +18,10 @@ classes/
 .settings
 *.launch
 .gradle-user/
+.gradle-legacy/
+
+.agents/
+
+# build logs
+logs/
+common/logs/

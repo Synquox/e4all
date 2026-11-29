@@ -1,0 +1,30 @@
+{
+  "required": true,
+  "minVersion": "0.7",
+  "package": "link.e4mc.mixin",
+  "compatibilityLevel": "JAVA_8",
+  "refmap": "${mod_id}.refmap.json",
+  "mixins": [
+    "CommandBanPlayerMixin",
+    "CommandListBansMixin",
+    "CommandPardonPlayerMixin",
+    "CommandWhitelistMixin",
+    "NetworkSystemMixin",
+    "NetworkManagerMixin",
+    "CPacketEncryptionResponseMixin",
+    "NetHandlerLoginServerMixin",
+    "NetHandlerLoginServerThreadMixin",
+    "WorldClientMixin"
+  ],
+  "client": [
+    "PlayerListMixin",
+    "ServerAddressMixin",
+    "GuiShareToLanMixin",
+    "GuiConnectingThreadMixin",
+    "ServerPingerMixin",
+    "NetHandlerLoginClientMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

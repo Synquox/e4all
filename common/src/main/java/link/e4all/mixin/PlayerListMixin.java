@@ -3,8 +3,8 @@ package link.e4all.mixin;
 import link.e4all.Config;
 import link.e4all.E4allClient;
 import link.e4all.Mirror;
-import link.e4all.QuiclimeSession;
 import link.e4all.ServerStartupTracker;
+import link.e4all.SessionManager;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.players.PlayerList;
@@ -25,9 +25,7 @@ import java.net.SocketAddress;
 @Mixin(PlayerList.class)
 public abstract class PlayerListMixin {
     @Shadow public abstract UserBanList getBans();
-
     @Shadow public abstract UserWhiteList getWhiteList();
-
     @Shadow public abstract MinecraftServer getServer();
 
     @Inject(method = "<init>", at = @At("TAIL"), require = 0)
@@ -47,6 +45,16 @@ public abstract class PlayerListMixin {
                 this.getWhiteList().load();
             } catch (IOException e) {
                 E4allClient.LOGGER.warn("Failed to load whitelist: ", e);
+            }
+        }
+    }
+
+    @Inject(method = "setUsingWhiteList", at = @At("TAIL"), require = 0)
+    private void e4all$persistWhitelistState(boolean enabled, CallbackInfo ci) {
+        MinecraftServer server = getServer();
+        if (server != null && !server.isDedicatedServer() && Config.INSTANCE.restoreDedicatedCommands.value()) {
+            if (Config.INSTANCE.useWhiteList.value() != enabled) {
+                Config.INSTANCE.useWhiteList.setValue(enabled, true);
             }
         }
     }
@@ -114,8 +122,7 @@ public abstract class PlayerListMixin {
     // a login is only ours to admit while no other world holds the tunnel
     @Unique
     private static boolean e4all$ownsActiveSession(MinecraftServer server) {
-        QuiclimeSession session = E4allClient.session;
-        return session == null || session.ownsServer(server);
+        return SessionManager.ownsActiveSession(server);
     }
 
     @Inject(method = "canPlayerLogin", at = @At("HEAD"), cancellable = true, require = 0)
@@ -128,6 +135,15 @@ public abstract class PlayerListMixin {
         try {
             if (Mirror.isSingleplayerOwnerObj(getServer(), gameProfile)) {
                 cir.setReturnValue(null);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    @Inject(method = {"remove", "m_11286_"}, at = @At("HEAD"), require = 0)
+    public void e4all$clearVoiceNegotiationOnLeave(@Coerce Object player, CallbackInfo ci) {
+        try {
+            if (player instanceof net.minecraft.server.level.ServerPlayer sp) {
+                link.e4all.voice.HostVoiceNegotiator.INSTANCE.clearPlayer(sp.getUUID());
             }
         } catch (Throwable ignored) {}
     }

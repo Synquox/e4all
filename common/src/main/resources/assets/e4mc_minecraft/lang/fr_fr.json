@@ -19,6 +19,5 @@
     "text.e4all_minecraft.restartingRelay": "e4all : Redémarrage de la connexion relais...",
     "text.e4all_minecraft.error.noActiveSession": "e4all : Aucune session active à redémarrer.",
     "text.e4all_minecraft.offlineModeNote": "Note : Ce changement ne s'applique qu'aux nouvelles connexions.",
-    "text.e4all_minecraft.error.androidUnsupported": "e4all: Hosting is not supported on Android. The QUIC tunnel requires native libraries built for desktop Linux/Windows/macOS.",
     "text.e4all_minecraft.error.nativeLoadFailed": "e4all: Failed to load native library. This platform may not be supported. Run /e4all doctor for details."
 }

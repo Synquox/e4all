@@ -30,8 +30,10 @@ public class ClientCommonPacketListenerImplMixin {
             at = @At("HEAD"), cancellable = true, require = 0)
     private void e4all$handleVoicePayload(ClientboundCustomPayloadPacket packet, CallbackInfo ci) {
         try {
-            byte[] data = VoiceControlPayload.extractData(packet);
-            if (data != null) {
+            byte[] data = VoiceControlPayload.consumePacketData(packet);
+            if (data == VoiceControlPayload.ALREADY_HANDLED) {
+                ci.cancel();
+            } else if (data != null) {
                 VoiceControl.handleClientPayload(data);
                 ci.cancel();
             }

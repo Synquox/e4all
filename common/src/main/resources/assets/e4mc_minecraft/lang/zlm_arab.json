@@ -8,7 +8,7 @@
     "text.e4all_minecraft.poisonpill.badurl": "e4all تله دموات تورون درڤد سومبر يڠ تيدق دکتاهوءي. سالينن e4all اين موڠکين کتيڠݢلن زمان اتاو دأوبه سواي.",
     "text.e4all_minecraft.hiddenDomain": "دسمبوڽيکن⹁ کليک اونتوق سالين",
     "text.e4all_minecraft.offlineMode": "Online Mode: ",
-    "text.e4all_minecraft.offlineModeEnabled": "مود offline دداياكن - كلين تيدق رسمي (cracked) كيني بوليه مڽرتاي",
+    "text.e4all_minecraft.offlineModeEnabled": "مود offline دداياكن - كلين تيدق رسمي (offline) كيني بوليه مڽرتاي",
     "text.e4all_minecraft.offlineModeDisabled": "مود offline دلومڤوهكن - ڤڠساهن Microsoft دڤرلوكن",
     "text.e4all_minecraft.offlineModeWarning": "⚠ امرن: مود Offline دداياكن! ڤڠساهن دلومڤوهكن, جادي سسياڤا سهاج دڠن سبارڠ نام ڤڠݢونا بوليه مڽرتاي. اين تيدق بوليه دبطلكن اونتوق سيسي اين.",
     "text.e4all_minecraft.offlineModeOn": "ON",
@@ -19,6 +19,5 @@
     "text.e4all_minecraft.restartingRelay": "e4all: Memulai ulang koneksi relay...",
     "text.e4all_minecraft.error.noActiveSession": "e4all: Tidak ada sesi aktif untuk dimulai ulang.",
     "text.e4all_minecraft.offlineModeNote": "Catatan: Perubahan ini hanya berlaku untuk koneksi baru.",
-    "text.e4all_minecraft.error.androidUnsupported": "e4all: Hosting is not supported on Android. The QUIC tunnel requires native libraries built for desktop Linux/Windows/macOS.",
     "text.e4all_minecraft.error.nativeLoadFailed": "e4all: Failed to load native library. This platform may not be supported. Run /e4all doctor for details."
 }

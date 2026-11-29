@@ -28,6 +28,8 @@ public class Config extends ReflectiveConfig {
     public final TrackedValue<Boolean> dialtonePlayerEnabled = this.value(true);
     @Comment("The URL to get the list of Iroh relays to use")
     public final TrackedValue<String> dialtoneRelayMap = this.value("https://natives.e4mc.link/relaymap.json");
+    @Comment("URL of the invite code service for resolving e4all-rust short codes")
+    public final TrackedValue<String> inviteCodeServiceUrl = this.value("https://invite.e4all.link");
     @Comment("Whether to hide direct IP addresses from the relay")
     public final TrackedValue<Boolean> dialtoneSanitizeTicket = this.value(true);
     @Comment("Keepalive probe interval in seconds to keep the relay session alive")

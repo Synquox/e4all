@@ -16,17 +16,69 @@ public final class DisconnectScreens {
         return E4allTunnels.isTunnel(connection);
     }
 
+    private static final class DisconnectedScreenReflection {
+        static final Field REASON_FIELD = findField("reason");
+        static final Field DETAILS_FIELD = findField("details");
+        static final Field PARENT_FIELD = findField("parent");
+        static final Method DETAILS_REASON_METHOD = findDetailsReasonMethod(DETAILS_FIELD);
+
+        private static Field findField(String name) {
+            try {
+                Field f = DisconnectedScreen.class.getDeclaredField(name);
+                f.setAccessible(true);
+                return f;
+            } catch (Throwable ignored) {
+                return null;
+            }
+        }
+
+        private static Method findDetailsReasonMethod(Field detailsField) {
+            if (detailsField == null) return null;
+            try {
+                Method m = detailsField.getType().getMethod("reason");
+                m.setAccessible(true);
+                return m;
+            } catch (Throwable ignored) {
+                return null;
+            }
+        }
+    }
+
+    private static final class GenericDisconnectHolder {
+        static final Component MESSAGE = resolveGenericDisconnectMessage();
+
+        private static Component resolveGenericDisconnectMessage() {
+            Component generic = firstStaticComponent("net.minecraft.client.multiplayer.ClientCommonPacketListenerImpl");
+            return generic != null ? generic : firstStaticComponent("net.minecraft.client.multiplayer.ClientPacketListener");
+        }
+    }
+
+    private static final ClassValue<Method> COMPONENT_KEY_METHOD = new ClassValue<>() {
+        @Override
+        protected Method computeValue(Class<?> cls) {
+            try {
+                Method m = cls.getMethod("getKey");
+                m.setAccessible(true);
+                return m;
+            } catch (Throwable ignored) {
+                return null;
+            }
+        }
+    };
+
     public static Component reasonOf(DisconnectedScreen screen) {
-        Component reason = componentField(screen, "reason");
-        if (reason != null) return reason;
+        if (screen == null) return null;
         try {
-            Field details = DisconnectedScreen.class.getDeclaredField("details");
-            details.setAccessible(true);
-            Object record = details.get(screen);
-            if (record != null) {
-                Method accessor = record.getClass().getMethod("reason");
-                Object value = accessor.invoke(record);
+            if (DisconnectedScreenReflection.REASON_FIELD != null) {
+                Object value = DisconnectedScreenReflection.REASON_FIELD.get(screen);
                 if (value instanceof Component c) return c;
+            }
+            if (DisconnectedScreenReflection.DETAILS_FIELD != null && DisconnectedScreenReflection.DETAILS_REASON_METHOD != null) {
+                Object record = DisconnectedScreenReflection.DETAILS_FIELD.get(screen);
+                if (record != null) {
+                    Object value = DisconnectedScreenReflection.DETAILS_REASON_METHOD.invoke(record);
+                    if (value instanceof Component c) return c;
+                }
             }
         } catch (Throwable ignored) {
         }
@@ -34,10 +86,9 @@ public final class DisconnectScreens {
     }
 
     public static Screen parentOf(DisconnectedScreen screen) {
+        if (screen == null || DisconnectedScreenReflection.PARENT_FIELD == null) return null;
         try {
-            Field parent = DisconnectedScreen.class.getDeclaredField("parent");
-            parent.setAccessible(true);
-            Object value = parent.get(screen);
+            Object value = DisconnectedScreenReflection.PARENT_FIELD.get(screen);
             if (value instanceof Screen s) return s;
         } catch (Throwable ignored) {
         }
@@ -45,11 +96,7 @@ public final class DisconnectScreens {
     }
 
     public static Component genericDisconnectMessage() {
-        Component generic = firstStaticComponent("net.minecraft.client.multiplayer.ClientCommonPacketListenerImpl");
-        if (generic != null) {
-            return generic;
-        }
-        return firstStaticComponent("net.minecraft.client.multiplayer.ClientPacketListener");
+        return GenericDisconnectHolder.MESSAGE;
     }
 
     public static boolean isUnexplainedTunnelDrop(Component reason) {
@@ -79,17 +126,6 @@ public final class DisconnectScreens {
         }
     }
 
-    private static Component componentField(Object owner, String name) {
-        try {
-            Field field = owner.getClass().getDeclaredField(name);
-            field.setAccessible(true);
-            Object value = field.get(owner);
-            if (value instanceof Component c) return c;
-        } catch (Throwable ignored) {
-        }
-        return null;
-    }
-
     private static Component firstStaticComponent(String ownerClassName) {
         try {
             Class<?> owner = Class.forName(ownerClassName);
@@ -112,30 +148,15 @@ public final class DisconnectScreens {
 
     public static String translationKeyOf(Component component) {
         if (component == null) return null;
-        Object contents = null;
-        for (String mName : new String[]{"getContents", "method_43471", "m_237141_"}) {
-            try {
-                contents = component.getClass().getMethod(mName).invoke(component);
-                if (contents != null) break;
-            } catch (Throwable ignored) {
-            }
+        if (component.getContents() instanceof net.minecraft.network.chat.contents.TranslatableContents tc) {
+            return tc.getKey();
         }
-        if (contents != null) {
-            for (String mName : new String[]{"getKey", "method_43478", "m_237309_"}) {
-                try {
-                    Object key = contents.getClass().getMethod(mName).invoke(contents);
-                    if (key instanceof String s) return s;
-                } catch (Throwable ignored) {
-                }
-            }
-        }
-        for (String mName : new String[]{"getKey", "method_10892", "m_131310_"}) {
-            try {
-                Object key = component.getClass().getMethod(mName).invoke(component);
-                if (key instanceof String s) return s;
-            } catch (Throwable ignored) {
-            }
-        }
+        Method m = COMPONENT_KEY_METHOD.get(component.getClass());
+        if (m == null) return null;
+        try {
+            Object key = m.invoke(component);
+            if (key instanceof String s) return s;
+        } catch (Throwable ignored) {}
         return null;
     }
 }

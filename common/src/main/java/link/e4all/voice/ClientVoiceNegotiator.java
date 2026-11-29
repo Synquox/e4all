@@ -3,9 +3,11 @@ package link.e4all.voice;
 import io.netty.bootstrap.Bootstrap;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
+import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.handler.codec.LengthFieldBasedFrameDecoder;
 import io.netty.handler.codec.LengthFieldPrepender;
+import io.netty.util.ReferenceCountUtil;
 import link.e4all.AndroidDetector;
 import link.e4all.E4allClient;
 import link.e4all.Mirror;
@@ -28,14 +30,27 @@ public final class ClientVoiceNegotiator {
     private static final long HELLO_TIMEOUT_MS = 10_000;
     private static final int MAX_HELLO_RETRIES = 3;
 
-    private static final java.util.concurrent.ScheduledExecutorService WATCHDOG =
-            java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
+    private static final ScheduledExecutorService WATCHDOG =
+            Executors.newSingleThreadScheduledExecutor(r -> {
                 Thread t = new Thread(r, "e4all-voice-hello-watchdog");
                 t.setDaemon(true);
                 return t;
             });
 
+    private static final ExecutorService DIAL_EXECUTOR =
+            Executors.newCachedThreadPool(r -> {
+                Thread t = new Thread(r, "e4all-voice-dial");
+                t.setDaemon(true);
+                return t;
+            });
+
+    private static final long LATE_RECOVERY_WINDOW_MS = 120_000L;
+    private static final long RTT_PING_TIMEOUT_MS = 5_000L;
+
     private volatile DialtoneChannel voiceChannel;
+    private volatile ChannelFuture activeDialFuture;
+    private volatile ScheduledFuture<?> activeDialTimeout;
+    private volatile ScheduledFuture<?> lateDialCutoffTimeout;
     private volatile boolean negotiating = false;
     private volatile boolean connectedMessageShown = false;
     private final AtomicBoolean failureMessageShown = new AtomicBoolean(false);
@@ -51,7 +66,7 @@ public final class ClientVoiceNegotiator {
     private ClientVoiceNegotiator() {}
 
     public void sendHello() {
-        boolean hasVoiceClient = hasSvc();
+        boolean hasVoiceClient = VoiceBridge.hasSvc();
         stopped = false;
         negotiationFailed = false;
         connectedMessageShown = false;
@@ -68,7 +83,7 @@ public final class ClientVoiceNegotiator {
                 } catch (Throwable t) {
                     E4allClient.LOGGER.debug("e4all voice: pre-warming voice endpoint failed", t);
                 }
-            });
+            }, DIAL_EXECUTOR);
         }
     }
 
@@ -98,7 +113,7 @@ public final class ClientVoiceNegotiator {
         }
         helloRetries++;
         E4allClient.LOGGER.info("e4all voice: re-sending HELLO (retry {} of {})", helloRetries, MAX_HELLO_RETRIES);
-        VoiceControl.sendToServer(VoiceControl.encodeHello(hasSvc()));
+        VoiceControl.sendToServer(VoiceControl.encodeHello(VoiceBridge.hasSvc()));
         scheduleHelloWatchdog();
     }
 
@@ -160,149 +175,251 @@ public final class ClientVoiceNegotiator {
     }
 
     private void dialDialtone(String ticket, long gen) {
+        cancelActiveDial(false);
         final AtomicBoolean resultSent = new AtomicBoolean(false);
-        CompletableFuture.runAsync(() -> {
-            DialtoneChannel ch = null;
-            try {
-                E4allClient.LOGGER.info("e4all voice: dialing Dialtone voice endpoint");
+        try {
+            E4allClient.LOGGER.info("e4all voice: dialing Dialtone voice endpoint");
 
-                Bootstrap bs = new Bootstrap()
-                        .group(VoiceEndpointStack.INSTANCE.group())
-                        .channel(DialtoneChannel.class)
-                        .handler(new ChannelInboundHandlerAdapter());
+            Bootstrap bs = new Bootstrap()
+                    .group(VoiceEndpointStack.INSTANCE.group())
+                    .channel(DialtoneChannel.class)
+                    .handler(new ChannelInboundHandlerAdapter());
 
-                ch = (DialtoneChannel) bs
-                        .connect(new DialtoneAddress(ticket, DialtoneAddress.VOICE_ALPN))
-                        .syncUninterruptibly().channel();
+            ChannelFuture connectFuture = bs.connect(new DialtoneAddress(ticket, DialtoneAddress.VOICE_ALPN));
+            activeDialFuture = connectFuture;
 
-                ByteBuf header = Unpooled.buffer(VoiceFraming.HEADER_LEN);
-                header.writeBytes(VoiceFraming.MAGIC);
-                header.writeByte(VoiceFraming.VERSION);
-                ch.writeAndFlush(header).syncUninterruptibly();
-
-                ch.pipeline().addLast("voiceFrameDecoder",
-                        new LengthFieldBasedFrameDecoder(65535, 0, 2, 0, 2));
-                ch.pipeline().addLast("voiceFrameEncoder",
-                        new LengthFieldPrepender(2));
-                ch.pipeline().addLast("voiceHandler",
-                        new VoiceClientStreamHandler(() -> pillQueue(receiveQueue.get())));
-
-                UUID playerUuid = getPlayerUuid();
-                byte[] handshake = VoiceFraming.createHandshake(playerUuid);
-                ByteBuf handshakeBuf = Unpooled.buffer(handshake.length);
-                handshakeBuf.writeBytes(handshake);
-                ch.writeAndFlush(handshakeBuf).syncUninterruptibly();
-
-                int rttMs = measureRtt(ch);
-
-                if (!ch.isActive()) {
-                    throw new IllegalStateException("Dialtone voice channel closed during handshake");
-                }
-
-                if (stopped || dialGeneration.get() != gen || !isSessionAlive()) {
-                    E4allClient.LOGGER.debug("e4all voice: negotiation ended before the dial completed; closing the channel");
-                    ch.close();
-                    return;
-                }
-
+            activeDialTimeout = WATCHDOG.schedule(() -> {
+                if (stopped || dialGeneration.get() != gen) return;
                 if (resultSent.compareAndSet(false, true)) {
-                    voiceChannel = ch;
-                    reportSuccess(VoiceControl.TRANSPORT_DIALTONE, rttMs);
-                    E4allClient.LOGGER.info("e4all voice: Dialtone voice connected (RTT {}ms)", rttMs);
-                    DialtoneClientVoicechatSocket activeSocket = DialtoneClientVoicechatSocket.getActiveInstance();
-                    if (activeSocket != null) {
-                        activeSocket.flushPending(ch);
-                    }
-                    VoiceControl.sendToServer(VoiceControl.encodeResult(
-                            true, VoiceControl.TRANSPORT_DIALTONE, rttMs,
-                            null, List.of()));
-                } else {
-                    DialtoneChannel current = voiceChannel;
-                    boolean newerChannelActive = current != null && current.isActive() && current != ch;
-                    long elapsedMs = System.currentTimeMillis() - offerAcceptedAtMs;
-                    if (stopped || dialGeneration.get() != gen) {
-                        E4allClient.LOGGER.debug("e4all voice: negotiation was stopped; closing orphaned late dial");
-                        ch.close();
-                    } else if (newerChannelActive) {
-                        E4allClient.LOGGER.warn("e4all voice: late dial superseded by a newer voice channel");
-                        ch.close();
-                    } else if (!isSessionAlive()) {
-                        E4allClient.LOGGER.debug("e4all voice: late dial finished but the game session is gone");
-                        ch.close();
-                    } else if (elapsedMs > 120_000L) {
-                        E4allClient.LOGGER.warn("e4all voice: late dial finished {}ms after the OFFER, beyond recovery window", elapsedMs);
-                        ch.close();
-                    } else {
-                        E4allClient.LOGGER.info("e4all voice: adopting late Dialtone connection ({}ms after OFFER)", elapsedMs);
-                        voiceChannel = ch;
-                        negotiationFailed = false;
-                        reportSuccess(VoiceControl.TRANSPORT_DIALTONE, rttMs);
-                        DialtoneClientVoicechatSocket lateSocket = DialtoneClientVoicechatSocket.getActiveInstance();
-                        if (lateSocket != null) {
-                            lateSocket.flushPending(ch);
-                        }
-                        VoiceControl.sendToServer(VoiceControl.encodeResult(
-                                true, VoiceControl.TRANSPORT_DIALTONE, rttMs,
-                                null, List.of()));
-                    }
-                }
-            } catch (Throwable t) {
-                E4allClient.LOGGER.error("e4all voice: Dialtone voice dial failed", t);
-                if (resultSent.compareAndSet(false, true)) {
+                    E4allClient.LOGGER.warn("e4all voice: dial timed out after {}ms; waiting for late connection", CONNECT_TIMEOUT_MS);
+                    negotiating = false;
                     VoiceControl.sendToServer(VoiceControl.encodeResult(
                             false, VoiceControl.TRANSPORT_DIALTONE, 0,
-                            VoiceFailure.TRANSPORT_UNAVAILABLE, List.of()));
-                    reportFailure(VoiceFailure.TRANSPORT_UNAVAILABLE);
+                            VoiceFailure.TIMEOUT, List.of()));
+                    reportFailure(VoiceFailure.TIMEOUT);
                 }
-                if (ch != null) {
-                    try { ch.close(); } catch (Throwable ignored) {}
+            }, CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+
+            lateDialCutoffTimeout = WATCHDOG.schedule(() -> {
+                if (!connectFuture.isDone()) {
+                    E4allClient.LOGGER.warn("e4all voice: cancelling stalled Dialtone dial after {}ms recovery window", LATE_RECOVERY_WINDOW_MS);
+                    connectFuture.cancel(false);
+                    try { connectFuture.channel().close(); } catch (Throwable ignored) {}
                 }
-            } finally {
-                negotiating = false;
-            }
-        }).orTimeout(CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-          .exceptionally(t -> {
-              Throwable cause = (t instanceof CompletionException ce && ce.getCause() != null) ? ce.getCause() : t;
-              if (cause instanceof TimeoutException) {
-                  E4allClient.LOGGER.warn("e4all voice: dial timed out after {}ms; waiting for late connection", CONNECT_TIMEOUT_MS);
-                  if (resultSent.compareAndSet(false, true)) {
-                      VoiceControl.sendToServer(VoiceControl.encodeResult(
-                              false, VoiceControl.TRANSPORT_DIALTONE, 0,
-                              VoiceFailure.TIMEOUT, List.of()));
-                      reportFailure(VoiceFailure.TIMEOUT);
-                  }
-              } else {
-                  E4allClient.LOGGER.debug("e4all voice: dial future completed exceptionally", t);
-                  if (resultSent.compareAndSet(false, true)) {
-                      VoiceControl.sendToServer(VoiceControl.encodeResult(
-                              false, VoiceControl.TRANSPORT_DIALTONE, 0,
-                              VoiceFailure.TRANSPORT_UNAVAILABLE, List.of()));
-                      reportFailure(VoiceFailure.TRANSPORT_UNAVAILABLE);
-                  }
-              }
-              negotiating = false;
-              return null;
-          });
+            }, LATE_RECOVERY_WINDOW_MS, TimeUnit.MILLISECONDS);
+
+            connectFuture.addListener((ChannelFuture future) -> onDialConnectComplete(future, gen, resultSent));
+        } catch (Throwable t) {
+            onDialFailure(null, gen, resultSent, t);
+        }
     }
 
+    private void onDialConnectComplete(ChannelFuture future, long gen, AtomicBoolean resultSent) {
+        if (activeDialFuture == future) {
+            activeDialFuture = null;
+        }
+        cancelScheduled(lateDialCutoffTimeout);
+        lateDialCutoffTimeout = null;
 
-    private int measureRtt(DialtoneChannel ch) {
+        if (!future.isSuccess()) {
+            onDialFailure((DialtoneChannel) future.channel(), gen, resultSent, future.cause());
+            return;
+        }
+
+        DialtoneChannel ch = (DialtoneChannel) future.channel();
+        if (stopped || dialGeneration.get() != gen || !isSessionAlive()) {
+            E4allClient.LOGGER.debug("e4all voice: negotiation ended before the dial completed; closing the channel");
+            cancelScheduled(activeDialTimeout);
+            negotiating = false;
+            ch.close();
+            return;
+        }
+
+        try {
+            ByteBuf header = ch.alloc().buffer(VoiceFraming.HEADER_LEN);
+            try {
+                header.writeBytes(VoiceFraming.MAGIC);
+                header.writeByte(VoiceFraming.VERSION);
+            } catch (Throwable t) {
+                ReferenceCountUtil.safeRelease(header);
+                throw t;
+            }
+            ch.writeAndFlush(header).addListener((ChannelFuture headerFuture) -> {
+                if (!headerFuture.isSuccess()) {
+                    onDialFailure(ch, gen, resultSent, headerFuture.cause());
+                    return;
+                }
+                if (stopped || dialGeneration.get() != gen || !isSessionAlive()) {
+                    ch.close();
+                    negotiating = false;
+                    return;
+                }
+                try {
+                    ch.pipeline().addLast("voiceFrameDecoder",
+                            new LengthFieldBasedFrameDecoder(65535, 0, 2, 0, 2));
+                    ch.pipeline().addLast("voiceFrameEncoder",
+                            new LengthFieldPrepender(2));
+                    ch.pipeline().addLast("voiceHandler",
+                            new VoiceClientStreamHandler(() -> enqueuePoisonPill(receiveQueue.get())));
+
+                    byte[] handshake = VoiceFraming.createHandshake(getPlayerUuid());
+                    ByteBuf handshakeBuf = ch.alloc().buffer(handshake.length);
+                    try {
+                        handshakeBuf.writeBytes(handshake);
+                    } catch (Throwable t) {
+                        ReferenceCountUtil.safeRelease(handshakeBuf);
+                        throw t;
+                    }
+                    ch.writeAndFlush(handshakeBuf).addListener((ChannelFuture hsFuture) -> {
+                        if (!hsFuture.isSuccess()) {
+                            onDialFailure(ch, gen, resultSent, hsFuture.cause());
+                            return;
+                        }
+                        measureRttAsync(ch).whenComplete((rttMs, rttErr) ->
+                                completeDialtoneDial(ch, gen, rttMs != null ? rttMs : 0, resultSent));
+                    });
+                } catch (Throwable t) {
+                    onDialFailure(ch, gen, resultSent, t);
+                }
+            });
+        } catch (Throwable t) {
+            onDialFailure(ch, gen, resultSent, t);
+        }
+    }
+
+    private void completeDialtoneDial(DialtoneChannel ch, long gen, int rttMs, AtomicBoolean resultSent) {
+        cancelScheduled(activeDialTimeout);
+        activeDialTimeout = null;
+        negotiating = false;
+
+        if (!ch.isActive()) {
+            onDialFailure(ch, gen, resultSent, new IllegalStateException("Dialtone voice channel closed during handshake"));
+            return;
+        }
+        if (stopped || dialGeneration.get() != gen || !isSessionAlive()) {
+            E4allClient.LOGGER.debug("e4all voice: negotiation ended before the dial completed; closing the channel");
+            ch.close();
+            return;
+        }
+
+        if (resultSent.compareAndSet(false, true)) {
+            voiceChannel = ch;
+            reportSuccess(VoiceControl.TRANSPORT_DIALTONE, rttMs);
+            E4allClient.LOGGER.info("e4all voice: Dialtone voice connected (RTT {}ms)", rttMs);
+            DialtoneClientVoicechatSocket activeSocket = DialtoneClientVoicechatSocket.getActiveInstance();
+            if (activeSocket != null) {
+                activeSocket.flushPending(ch);
+            }
+            VoiceControl.sendToServer(VoiceControl.encodeResult(
+                    true, VoiceControl.TRANSPORT_DIALTONE, rttMs,
+                    null, List.of()));
+            return;
+        }
+
+        DialtoneChannel current = voiceChannel;
+        boolean newerChannelActive = current != null && current.isActive() && current != ch;
+        long elapsedMs = System.currentTimeMillis() - offerAcceptedAtMs;
+        if (newerChannelActive) {
+            E4allClient.LOGGER.warn("e4all voice: late dial superseded by a newer voice channel");
+            ch.close();
+        } else if (elapsedMs > LATE_RECOVERY_WINDOW_MS) {
+            E4allClient.LOGGER.warn("e4all voice: late dial finished {}ms after the OFFER, beyond recovery window", elapsedMs);
+            ch.close();
+        } else {
+            E4allClient.LOGGER.info("e4all voice: adopting late Dialtone connection ({}ms after OFFER)", elapsedMs);
+            voiceChannel = ch;
+            negotiationFailed = false;
+            reportSuccess(VoiceControl.TRANSPORT_DIALTONE, rttMs);
+            DialtoneClientVoicechatSocket lateSocket = DialtoneClientVoicechatSocket.getActiveInstance();
+            if (lateSocket != null) {
+                lateSocket.flushPending(ch);
+            }
+            VoiceControl.sendToServer(VoiceControl.encodeResult(
+                    true, VoiceControl.TRANSPORT_DIALTONE, rttMs,
+                    null, List.of()));
+        }
+    }
+
+    private void onDialFailure(DialtoneChannel ch, long gen, AtomicBoolean resultSent, Throwable t) {
+        cancelScheduled(activeDialTimeout);
+        activeDialTimeout = null;
+        cancelScheduled(lateDialCutoffTimeout);
+        lateDialCutoffTimeout = null;
+        negotiating = false;
+
+        if (!stopped && dialGeneration.get() == gen) {
+            E4allClient.LOGGER.error("e4all voice: Dialtone voice dial failed", t);
+            if (resultSent.compareAndSet(false, true)) {
+                VoiceControl.sendToServer(VoiceControl.encodeResult(
+                        false, VoiceControl.TRANSPORT_DIALTONE, 0,
+                        VoiceFailure.TRANSPORT_UNAVAILABLE, List.of()));
+                reportFailure(VoiceFailure.TRANSPORT_UNAVAILABLE);
+            }
+        }
+        if (ch != null) {
+            try { ch.close(); } catch (Throwable ignored) {}
+        }
+    }
+
+    private CompletableFuture<Integer> measureRttAsync(DialtoneChannel ch) {
+        CompletableFuture<Integer> result = new CompletableFuture<>();
         try {
             CompletableFuture<Long> pongFuture = new CompletableFuture<>();
             ch.attr(VoiceStreamHandler.PONG_FUTURE).set(pongFuture);
 
             byte[] ping = VoiceFraming.createPing(System.nanoTime());
-            ByteBuf pingBuf = Unpooled.buffer(ping.length);
-            pingBuf.writeBytes(ping);
-            ch.writeAndFlush(pingBuf).syncUninterruptibly();
+            ByteBuf pingBuf = ch.alloc().buffer(ping.length);
+            try {
+                pingBuf.writeBytes(ping);
+            } catch (Throwable t) {
+                ReferenceCountUtil.safeRelease(pingBuf);
+                throw t;
+            }
 
-            long rttNanos = pongFuture.get(5, TimeUnit.SECONDS);
-            int rttMs = (int) (rttNanos / 1_000_000);
-            ch.attr(VoiceStreamHandler.PONG_FUTURE).set(null);
-            return rttMs;
+            ScheduledFuture<?> pingTimeout = WATCHDOG.schedule(
+                    () -> pongFuture.complete(0L), RTT_PING_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+
+            pongFuture.whenComplete((rttNanos, err) -> {
+                pingTimeout.cancel(false);
+                ch.attr(VoiceStreamHandler.PONG_FUTURE).set(null);
+                if (err != null || rttNanos == null || rttNanos < 0L) {
+                    result.complete(0);
+                } else {
+                    result.complete((int) (rttNanos / 1_000_000L));
+                }
+            });
+
+            ch.writeAndFlush(pingBuf).addListener(f -> {
+                if (!f.isSuccess()) {
+                    pongFuture.complete(0L);
+                }
+            });
         } catch (Throwable t) {
             E4allClient.LOGGER.debug("e4all voice: RTT measurement failed, defaulting to 0", t);
-            return 0;
+            ch.attr(VoiceStreamHandler.PONG_FUTURE).set(null);
+            result.complete(0);
+        }
+        return result;
+    }
+
+    private void cancelActiveDial(boolean closeChannel) {
+        cancelScheduled(activeDialTimeout);
+        activeDialTimeout = null;
+        cancelScheduled(lateDialCutoffTimeout);
+        lateDialCutoffTimeout = null;
+        ChannelFuture pending = activeDialFuture;
+        activeDialFuture = null;
+        if (pending != null) {
+            pending.cancel(false);
+            if (closeChannel && pending.channel() != null) {
+                try { pending.channel().close(); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    private static void cancelScheduled(ScheduledFuture<?> future) {
+        if (future != null) {
+            future.cancel(false);
         }
     }
 
@@ -347,6 +464,7 @@ public final class ClientVoiceNegotiator {
 
     private void reportFailure(VoiceFailure failure) {
         negotiationFailed = true;
+        DialtoneClientVoicechatSocket.clearPending();
         if (stopped || !isSessionAlive()) return;
         if (failureMessageShown.compareAndSet(false, true)) {
             showFailure(failure);
@@ -362,6 +480,32 @@ public final class ClientVoiceNegotiator {
         }
     }
 
+    public void retry() {
+        if (!VoiceBridge.hasSvc()) {
+            reportFailure(VoiceFailure.PEER_LACKS_SVC);
+            return;
+        }
+        if (AndroidDetector.isAndroid()) {
+            reportFailure(VoiceFailure.TRANSPORT_UNAVAILABLE);
+            return;
+        }
+        E4allClient.LOGGER.info("e4all voice: retrying voice negotiation on request");
+        cancelActiveDial(true);
+        DialtoneChannel ch = voiceChannel;
+        voiceChannel = null;
+        if (ch != null) {
+            try { ch.close(); } catch (Throwable ignored) {}
+        }
+        dialGeneration.incrementAndGet();
+        helloGeneration.incrementAndGet();
+        negotiating = false;
+        DialtoneClientVoicechatSocket.clearPending();
+        try {
+            Mirror.addMessage(Mirror.translatable("text.e4all_minecraft.voice.retrying"));
+        } catch (Throwable ignored) {}
+        sendHello();
+    }
+
     public void stop() {
         connectedMessageShown = false;
         negotiating = false;
@@ -369,6 +513,7 @@ public final class ClientVoiceNegotiator {
         stopped = true;
         dialGeneration.incrementAndGet();
         helloGeneration.incrementAndGet();
+        cancelActiveDial(true);
         DialtoneChannel ch = voiceChannel;
         voiceChannel = null;
         if (ch != null) {
@@ -381,7 +526,7 @@ public final class ClientVoiceNegotiator {
             }
             try { ch.close(); } catch (Throwable ignored) {}
         }
-        pillQueue(receiveQueue.getAndSet(null));
+        enqueuePoisonPill(receiveQueue.getAndSet(null));
     }
 
     public DialtoneChannel voiceChannel() {
@@ -409,13 +554,21 @@ public final class ClientVoiceNegotiator {
 
     public boolean offerReceivedPacket(byte[] data) {
         LinkedBlockingQueue<VoiceDataPacket> q = getOrCreateReceiveQueue();
-        return q.offer(new VoiceDataPacket(data, System.currentTimeMillis()));
+        VoiceDataPacket packet = new VoiceDataPacket(data, System.currentTimeMillis());
+        boolean evicted = false;
+        while (!q.offer(packet)) {
+            if (q.poll() == null) {
+                return false;
+            }
+            evicted = true;
+        }
+        return !evicted;
     }
 
     public LinkedBlockingQueue<VoiceDataPacket> resetReceiveQueue() {
         var newQ = new LinkedBlockingQueue<VoiceDataPacket>(MAX_QUEUED_PACKETS);
         LinkedBlockingQueue<VoiceDataPacket> old = receiveQueue.getAndSet(newQ);
-        pillQueue(old);
+        enqueuePoisonPill(old);
         return newQ;
     }
 
@@ -423,7 +576,7 @@ public final class ClientVoiceNegotiator {
         receiveQueue.compareAndSet(expected, null);
     }
 
-    static void pillQueue(LinkedBlockingQueue<VoiceDataPacket> queue) {
+    static void enqueuePoisonPill(LinkedBlockingQueue<VoiceDataPacket> queue) {
         if (queue == null) return;
         if (!queue.offer(VoiceDataPacket.POISON_PILL)) {
             queue.clear();
@@ -431,16 +584,6 @@ public final class ClientVoiceNegotiator {
         }
     }
 
-
-    private static boolean hasSvc() {
-        try {
-            Class.forName("de.maxhenkel.voicechat.api.VoicechatApi", false,
-                    ClientVoiceNegotiator.class.getClassLoader());
-            return true;
-        } catch (ClassNotFoundException e) {
-            return false;
-        }
-    }
     private static boolean isSessionAlive() {
         try {
             return Minecraft.getInstance().getConnection() != null;

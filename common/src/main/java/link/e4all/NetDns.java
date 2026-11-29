@@ -17,10 +17,14 @@ import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.URI;
 import java.net.UnknownHostException;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.security.SecureRandom;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -39,6 +43,8 @@ public final class NetDns {
     private static final int MAX_CNAME_DEPTH = 5;
     private static final long CACHE_MIN_TTL_MS = 30_000L;
     private static final long CACHE_MAX_TTL_MS = 300_000L;
+    private static final int MAX_CACHE_ENTRIES = 128;
+    private static final int MAX_HTTP_RESPONSE_BYTES = 4 * 1024 * 1024;
     private static final int MAX_POINTER_JUMPS = 16;
 
     private static final int TYPE_A = 1;
@@ -49,6 +55,10 @@ public final class NetDns {
 
     private static final SecureRandom RANDOM = new SecureRandom();
     private static final Map<String, CachedAddresses> CACHE = new ConcurrentHashMap<>();
+    private static final HttpClient HTTP_CLIENT = HttpClient.newBuilder()
+            .connectTimeout(Duration.ofSeconds(5))
+            .followRedirects(HttpClient.Redirect.NORMAL)
+            .build();
 
     private NetDns() {}
 
@@ -56,13 +66,13 @@ public final class NetDns {
         final List<InetAddress> addresses;
         final long expiresAt;
 
-        CachedAddresses(List<InetAddress> addresses, long ttlMillis) {
+        CachedAddresses(List<InetAddress> addresses, long nowMs, long ttlMillis) {
             this.addresses = addresses;
-            this.expiresAt = System.currentTimeMillis() + ttlMillis;
+            this.expiresAt = nowMs + ttlMillis;
         }
 
-        boolean valid() {
-            return System.currentTimeMillis() < expiresAt;
+        boolean valid(long nowMs) {
+            return nowMs < expiresAt;
         }
     }
 
@@ -101,14 +111,14 @@ public final class NetDns {
             return InetAddress.getByName(host);
         }
         String key = host.toLowerCase(Locale.ROOT);
-        CachedAddresses cached = CACHE.get(key);
-        if (cached != null && cached.valid()) {
-            return cached.addresses.get(0);
+        List<InetAddress> cached = cacheGet(key, System.currentTimeMillis());
+        if (cached != null && !cached.isEmpty()) {
+            return cached.get(0);
         }
         try {
             LookupResult result = lookup(host);
             if (!result.addresses.isEmpty()) {
-                CACHE.put(key, new CachedAddresses(result.addresses, result.ttlMillis));
+                cachePut(key, result.addresses, result.ttlMillis, System.currentTimeMillis());
                 return result.addresses.get(0);
             }
             LOGGER.warn("e4all: dns returned no address for {}, trying system resolver", host);
@@ -118,6 +128,29 @@ public final class NetDns {
             LOGGER.debug("e4all: dns lookup failure detail", t);
         }
         return resolveWithSystem(host, key);
+    }
+
+    static List<InetAddress> cacheGet(String key, long nowMs) {
+        CachedAddresses cached = CACHE.get(key);
+        if (cached == null) return null;
+        if (!cached.valid(nowMs)) {
+            CACHE.remove(key, cached);
+            return null;
+        }
+        return cached.addresses;
+    }
+
+    static void cachePut(String key, List<InetAddress> addresses, long ttlMillis, long nowMs) {
+        if (key == null || addresses == null || addresses.isEmpty()) return;
+        if (CACHE.size() >= MAX_CACHE_ENTRIES) {
+            CACHE.entrySet().removeIf(entry -> !entry.getValue().valid(nowMs));
+            while (CACHE.size() >= MAX_CACHE_ENTRIES) {
+                var it = CACHE.keySet().iterator();
+                if (!it.hasNext()) break;
+                CACHE.remove(it.next());
+            }
+        }
+        CACHE.put(key, new CachedAddresses(List.copyOf(addresses), nowMs, ttlMillis));
     }
 
     private static InetAddress resolveWithSystem(String host, String cacheKey) throws UnknownHostException {
@@ -132,12 +165,28 @@ public final class NetDns {
         if (addresses.isEmpty()) {
             throw new UnknownHostException(host);
         }
-        CACHE.put(cacheKey, new CachedAddresses(addresses, CACHE_MIN_TTL_MS));
+        cachePut(cacheKey, addresses, CACHE_MIN_TTL_MS, System.currentTimeMillis());
         return addresses.get(0);
     }
 
     private static boolean isIpLiteral(String host) {
         return host.indexOf(':') >= 0 || host.matches("\\d{1,3}(\\.\\d{1,3}){3}");
+    }
+
+    public static Response httpFetch(URI uri) throws Exception {
+        return httpFetch(uri, Duration.ofSeconds(10));
+    }
+
+    public static Response httpFetch(URI uri, Duration timeout) throws Exception {
+        if (AndroidDetector.isAndroid()) {
+            return httpGet(uri);
+        }
+        HttpRequest request = HttpRequest.newBuilder(uri)
+                .timeout(timeout != null ? timeout : Duration.ofSeconds(10))
+                .header("Accept", "application/json")
+                .build();
+        HttpResponse<String> response = HTTP_CLIENT.send(request, HttpResponse.BodyHandlers.ofString());
+        return new Response(response.statusCode(), response.body());
     }
 
     public static Response httpGet(URI uri) throws Exception {
@@ -146,11 +195,33 @@ public final class NetDns {
         conn.setReadTimeout(20000);
         conn.setRequestProperty("Accept", "application/json");
         conn.setRequestProperty("User-Agent", "e4all");
-        int status = conn.getResponseCode();
-        InputStream in = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
-        String body = in != null ? new String(in.readAllBytes(), StandardCharsets.UTF_8) : "";
-        conn.disconnect();
-        return new Response(status, body);
+        try {
+            int status = conn.getResponseCode();
+            try (InputStream in = status >= 400 ? conn.getErrorStream() : conn.getInputStream()) {
+                String body = readBoundedUtf8(in, MAX_HTTP_RESPONSE_BYTES);
+                return new Response(status, body);
+            }
+        } finally {
+            conn.disconnect();
+        }
+    }
+
+    static String readBoundedUtf8(InputStream in, int maxBytes) throws IOException {
+        if (in == null) {
+            return "";
+        }
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buffer = new byte[8192];
+        int total = 0;
+        int read;
+        while ((read = in.read(buffer)) >= 0) {
+            total += read;
+            if (total > maxBytes) {
+                throw new IOException("HTTP response exceeds " + maxBytes + " byte limit");
+            }
+            out.write(buffer, 0, read);
+        }
+        return out.toString(StandardCharsets.UTF_8);
     }
 
     private static LookupResult lookup(String host) throws IOException {

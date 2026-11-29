@@ -36,6 +36,7 @@ public abstract class WorldOptionsScreenMixin extends Screen {
             Button button = Button.builder(buttonText, onPress)
                     .width(308)
                     .build();
+            ScreenWidgetHelper.applyOnlineModeTooltip(button);
 
             linearLayout.addChild(button);
         } catch (Throwable t) {

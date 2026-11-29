@@ -14,11 +14,12 @@ import java.util.concurrent.LinkedBlockingQueue;
 
 // Host SVC socket: UDP for local clients + P2P streams for Dialtone guests
 public final class P2PHostVoicechatSocket implements VoicechatSocket, VoiceConnectionManager.VoicePacketConsumer {
+    private static final int MAX_QUEUED_PACKETS = 512;
     private static final RawUdpPacket POISON_PILL =
             new RawUdpPacketImpl(new byte[0], 0, new SyntheticAddress(new UUID(0, 0)));
 
     private final VoiceConnectionManager manager;
-    private final LinkedBlockingQueue<RawUdpPacket> queue = new LinkedBlockingQueue<>();
+    private final LinkedBlockingQueue<RawUdpPacket> queue = new LinkedBlockingQueue<>(MAX_QUEUED_PACKETS);
     private final int instanceId = System.identityHashCode(this);
     private int port;
     private volatile boolean closed = false;
@@ -78,7 +79,7 @@ public final class P2PHostVoicechatSocket implements VoicechatSocket, VoiceConne
                 udpSocket.receive(packet);
                 byte[] data = new byte[packet.getLength()];
                 System.arraycopy(packet.getData(), packet.getOffset(), data, 0, packet.getLength());
-                queue.offer(new RawUdpPacketImpl(data, System.currentTimeMillis(), packet.getSocketAddress()));
+                enqueuePacket(new RawUdpPacketImpl(data, System.currentTimeMillis(), packet.getSocketAddress()));
             } catch (IOException e) {
                 if (!closed) {
                     E4allClient.LOGGER.debug("[e4all-vc#{}] UDP read error (may be normal during shutdown)", instanceId, e);
@@ -146,6 +147,13 @@ public final class P2PHostVoicechatSocket implements VoicechatSocket, VoiceConne
 
     @Override
     public void accept(byte[] data, long timestamp, SyntheticAddress address) {
-        queue.offer(new RawUdpPacketImpl(data, timestamp, address));
+        enqueuePacket(new RawUdpPacketImpl(data, timestamp, address));
+    }
+
+    private void enqueuePacket(RawUdpPacket packet) {
+        if (!queue.offer(packet)) {
+            queue.poll();
+            queue.offer(packet);
+        }
     }
 }

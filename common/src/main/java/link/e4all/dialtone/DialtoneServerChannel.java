@@ -13,6 +13,7 @@ import link.e4all.Agnos;
 import link.e4all.E4allClient;
 import link.e4all.Mirror;
 import link.e4all.QuiclimeSession;
+import link.e4all.natives.DesktopNatives;
 import link.e4mc.iroh.Endpoint;
 import link.e4mc.iroh.NativeException;
 import link.e4mc.iroh.Resolvable;
@@ -22,7 +23,7 @@ import java.net.SocketAddress;
 import java.nio.charset.StandardCharsets;
 
 public class DialtoneServerChannel extends AbstractServerChannel {
-    // bootstrap option for voice-only relay-less endpoint
+    // bootstrap option for the dedicated voice-ALPN endpoint
     public static final ChannelOption<Boolean> VOICE_MODE = ChannelOption.valueOf("e4all:voice_mode");
 
     private final ChannelConfig config = new DefaultChannelConfig(this) {
@@ -69,6 +70,9 @@ public class DialtoneServerChannel extends AbstractServerChannel {
         if (AndroidDetector.isAndroid() && !AndroidNatives.hasIrohNative()) {
             E4allClient.LOGGER.warn("e4all: Dialtone (iroh) unavailable on Android: no Bionic iroh native bundled.");
             throw new UnsupportedOperationException("Dialtone is not supported on Android without a Bionic iroh native");
+        }
+        if (!AndroidDetector.isAndroid() && !DesktopNatives.isLoaded()) {
+            throw new UnsupportedOperationException("e4all desktop native is unavailable; run /e4all doctor for details");
         }
         if (config.getOption(VOICE_MODE) != null) {
             voiceMode = Boolean.TRUE.equals(config.getOption(VOICE_MODE));
@@ -240,9 +244,9 @@ public class DialtoneServerChannel extends AbstractServerChannel {
             String detail = nativeCause.getMessage() == null
                     ? nativeCause.getClass().getSimpleName()
                     : nativeCause.getMessage();
-            Mirror.addMessage(Mirror.withStyle(
+            Mirror.addMessage(Mirror.style(
                     Mirror.translatable("text.e4all_minecraft.voice.endpointLost", detail),
-                    it -> it.withColor(ChatFormatting.RED)));
+                    ChatFormatting.RED, null, null, null));
         } catch (Throwable t) {
             E4allClient.LOGGER.debug("e4all: could not report dialtone endpoint error", t);
         }

@@ -1,5 +1,10 @@
 package link.e4all.voice;
 
+import io.netty.buffer.ByteBuf;
+import io.netty.channel.Channel;
+import io.netty.channel.ChannelFuture;
+import io.netty.util.ReferenceCountUtil;
+
 import java.util.UUID;
 
 public final class VoiceFraming {
@@ -67,6 +72,18 @@ public final class VoiceFraming {
         for (int i = 0; i < 8; i++) msb = (msb << 8) | (arr[offset + i] & 0xff);
         for (int i = 0; i < 8; i++) lsb = (lsb << 8) | (arr[offset + 8 + i] & 0xff);
         return new UUID(msb, lsb);
+    }
+
+    public static ChannelFuture sendVoiceData(Channel channel, byte[] data) {
+        ByteBuf buf = channel.alloc().buffer(1 + data.length);
+        try {
+            buf.writeByte(MSG_VOICE_DATA);
+            buf.writeBytes(data);
+        } catch (Throwable t) {
+            ReferenceCountUtil.safeRelease(buf);
+            throw t;
+        }
+        return channel.writeAndFlush(buf);
     }
 
     public static String toHex(byte[] data, int max) {

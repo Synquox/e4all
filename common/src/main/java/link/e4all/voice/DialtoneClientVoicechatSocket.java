@@ -8,26 +8,38 @@ import link.e4all.dialtone.DialtoneChannel;
 
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 // SVC client socket over Dialtone
 public final class DialtoneClientVoicechatSocket implements ClientVoicechatSocket {
-    private static volatile DialtoneClientVoicechatSocket activeInstance;
+    private static final int MAX_PENDING_OUTGOING = 32;
+    private static final AtomicReference<DialtoneClientVoicechatSocket> activeInstance = new AtomicReference<>();
 
     public static DialtoneClientVoicechatSocket getActiveInstance() {
-        return activeInstance;
+        return activeInstance.get();
+    }
+
+    public static void clearPending() {
+        DialtoneClientVoicechatSocket active = activeInstance.get();
+        if (active != null) {
+            active.pendingOutgoing.clear();
+            active.pendingCount.set(0);
+        }
     }
 
     private final LinkedBlockingQueue<VoiceDataPacket> queue;
-    private final java.util.concurrent.ConcurrentLinkedQueue<byte[]> pendingOutgoing =
-            new java.util.concurrent.ConcurrentLinkedQueue<>();
+    private final ConcurrentLinkedQueue<byte[]> pendingOutgoing = new ConcurrentLinkedQueue<>();
+    private final AtomicInteger pendingCount = new AtomicInteger(0);
     private final InetSocketAddress syntheticSource = new InetSocketAddress("127.0.0.1", 24454);
     private volatile boolean closed = false;
     private volatile long lastDropWarnMs = 0L;
 
     public DialtoneClientVoicechatSocket() {
         this.queue = ClientVoiceNegotiator.INSTANCE.getOrCreateReceiveQueue();
-        activeInstance = this;
+        activeInstance.set(this);
     }
 
     @Override
@@ -36,14 +48,12 @@ public final class DialtoneClientVoicechatSocket implements ClientVoicechatSocke
     }
 
     public void flushPending(DialtoneChannel ch) {
-        if (ch == null || !ch.isActive()) return;
+        if (ch == null || !ch.isActive() || pendingCount.get() <= 0) return;
         byte[] pending;
-        while ((pending = pendingOutgoing.poll()) != null) {
+        while (ch.isWritable() && (pending = pendingOutgoing.poll()) != null) {
+            pendingCount.decrementAndGet();
             try {
-                ByteBuf buf = ch.alloc().buffer(1 + pending.length);
-                buf.writeByte(VoiceFraming.MSG_VOICE_DATA);
-                buf.writeBytes(pending);
-                ch.writeAndFlush(buf);
+                VoiceFraming.sendVoiceData(ch, pending);
             } catch (Throwable t) {
                 E4allClient.LOGGER.debug("e4all voice: failed to flush pending voice packet", t);
             }
@@ -78,29 +88,29 @@ public final class DialtoneClientVoicechatSocket implements ClientVoicechatSocke
         }
         DialtoneChannel ch = ClientVoiceNegotiator.INSTANCE.voiceChannel();
         if (ch == null || !ch.isActive()) {
-            if (pendingOutgoing.size() < 32) {
-                pendingOutgoing.offer(data);
+            if (pendingCount.get() < MAX_PENDING_OUTGOING && pendingOutgoing.offer(data)) {
+                pendingCount.incrementAndGet();
             }
             warnChannelNotReady();
             return;
         }
         flushPending(ch);
-        ByteBuf buf = ch.alloc().buffer(1 + data.length);
-        buf.writeByte(VoiceFraming.MSG_VOICE_DATA);
-        buf.writeBytes(data);
-        ch.writeAndFlush(buf);
+        if (!ch.isWritable()) {
+            warnChannelNotReady();
+            return;
+        }
+        VoiceFraming.sendVoiceData(ch, data);
     }
 
     @Override
     public void close() {
         if (closed) return;
         closed = true;
-        if (activeInstance == this) {
-            activeInstance = null;
-        }
+        activeInstance.compareAndSet(this, null);
         pendingOutgoing.clear();
+        pendingCount.set(0);
         // wake a blocked read(); the negotiator closes the channel on disconnect
-        ClientVoiceNegotiator.pillQueue(queue);
+        ClientVoiceNegotiator.enqueuePoisonPill(queue);
         ClientVoiceNegotiator.INSTANCE.detachReceiveQueue(queue);
         E4allClient.LOGGER.info("e4all voice: SVC client socket closed");
     }

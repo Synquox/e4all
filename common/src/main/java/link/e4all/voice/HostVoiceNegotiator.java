@@ -11,11 +11,12 @@ import link.e4all.Config;
 import link.e4all.E4allClient;
 import link.e4all.dialtone.DialtoneAddress;
 import link.e4all.dialtone.DialtoneServerChannel;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 
 public final class HostVoiceNegotiator {
     public static final HostVoiceNegotiator INSTANCE = new HostVoiceNegotiator();
@@ -30,6 +31,7 @@ public final class HostVoiceNegotiator {
     private record NegotiationState(Phase phase, byte transport, long createdAtMs) {}
 
     private static final long NEGOTIATION_TTL_MS = 60_000;
+    private static final int MAX_TICKET_POLL_ATTEMPTS = 10;
 
     private HostVoiceNegotiator() {}
 
@@ -38,18 +40,62 @@ public final class HostVoiceNegotiator {
         negotiations.values().removeIf(state -> now - state.createdAtMs() > NEGOTIATION_TTL_MS);
     }
 
-    private static boolean hasSvc() {
-        try {
-            Class.forName("de.maxhenkel.voicechat.api.VoicechatApi", false,
-                    HostVoiceNegotiator.class.getClassLoader());
+    public void clearPlayer(java.util.UUID uuid) {
+        if (uuid != null) {
+            negotiations.remove(uuid.toString());
+        }
+    }
+
+    private static boolean isLocalHostPlayer(ServerPlayer player) {
+        if (player == null) return true;
+        MinecraftServer server = VoiceControl.extractServer(player);
+        if (server != null && link.e4all.Mirror.isSingleplayerOwner(server, player)) {
             return true;
-        } catch (ClassNotFoundException e) {
+        }
+        if (player.connection instanceof link.e4all.mixin.ServerCommonPacketListenerImplAccessor accessor) {
+            var conn = accessor.getConnection();
+            if (conn instanceof link.e4all.DialtoneConnectionExtensions ext
+                    && ext.e4mc$channel() instanceof io.netty.channel.local.LocalChannel) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public boolean retryForPlayer(ServerPlayer player) {
+        if (player == null || isLocalHostPlayer(player)) {
             return false;
         }
+        clearPlayer(player.getUUID());
+        if (VoiceBridge.hasSvc()) {
+            ensureVoiceEndpointAsync();
+        }
+        VoiceControl.sendToPlayer(player, VoiceControl.encodeRetryRequest());
+        return true;
+    }
+
+    public int retryForAll(MinecraftServer server) {
+        if (server == null) return 0;
+        int count = 0;
+        try {
+            for (ServerPlayer player : server.getPlayerList().getPlayers()) {
+                if (isLocalHostPlayer(player)) continue;
+                clearPlayer(player.getUUID());
+                VoiceControl.sendToPlayer(player, VoiceControl.encodeRetryRequest());
+                count++;
+            }
+        } catch (Throwable t) {
+            E4allClient.LOGGER.debug("e4all voice: failed broadcasting voice retry", t);
+        }
+        if (count > 0 && VoiceBridge.hasSvc()) {
+            ensureVoiceEndpointAsync();
+        }
+        return count;
     }
 
     public void ensureVoiceEndpointAsync() {
         if (!AndroidDetector.isAndroid() && Config.INSTANCE.dialtoneHostEnabled.value()) {
+            if (voiceServerChannel != null && voiceServerChannel.isActive()) return;
             java.util.concurrent.CompletableFuture.runAsync(this::ensureVoiceEndpoint);
         }
     }
@@ -115,11 +161,11 @@ public final class HostVoiceNegotiator {
             // Guest has e4all but no SVC; voice requires SVC on both sides
             VoiceControl.sendToPlayer(player, VoiceControl.encodeOffer(
                     VoiceControl.TRANSPORT_NONE, "", List.of(),
-                    VoiceFailure.PEER_LACKS_E4ALL));
+                    VoiceFailure.PEER_LACKS_SVC));
             return;
         }
 
-        if (!hasSvc()) {
+        if (!VoiceBridge.hasSvc()) {
             E4allClient.LOGGER.info("e4all voice: host lacks SVC, cannot offer voice to {}",
                     player.getScoreboardName());
             VoiceControl.sendToPlayer(player, VoiceControl.encodeOffer(
@@ -128,48 +174,57 @@ public final class HostVoiceNegotiator {
             return;
         }
 
-        // Determine transport: Dialtone if available, else offer no transport
-        byte transport;
-        String ticket = "";
-        VoiceFailure failure = null;
-
-        if (!AndroidDetector.isAndroid() && Config.INSTANCE.dialtoneHostEnabled.value()) {
-            ensureVoiceEndpoint();
-            for (int i = 0; i < 10; i++) {
-                if (voiceTicket != null && !voiceTicket.isEmpty()) break;
-                DialtoneServerChannel ch = voiceServerChannel;
-                if (ch != null && ch.isActive() && ch.getEndpoint() != null) {
-                    String addr = ch.getEndpoint().address();
-                    if (addr != null && !addr.isEmpty()) {
-                        voiceTicket = addr;
-                        break;
-                    }
-                }
-                try {
-                    Thread.sleep(200);
-                } catch (InterruptedException ignored) {
-                    break;
-                }
-            }
-            DialtoneServerChannel ch = voiceServerChannel;
-            if (ch != null && ch.isActive() && ch.getEndpoint() != null) {
-                String addr = ch.getEndpoint().address();
-                if (addr != null && !addr.isEmpty()) {
-                    voiceTicket = addr;
-                }
-            }
-            if (voiceTicket != null && !voiceTicket.isEmpty()) {
-                transport = VoiceControl.TRANSPORT_DIALTONE;
-                ticket = voiceTicket;
-            } else {
-                transport = VoiceControl.TRANSPORT_NONE;
-                failure = VoiceFailure.TRANSPORT_UNAVAILABLE;
-            }
-        } else {
-            transport = VoiceControl.TRANSPORT_NONE;
-            failure = VoiceFailure.TRANSPORT_UNAVAILABLE;
+        if (AndroidDetector.isAndroid() || !Config.INSTANCE.dialtoneHostEnabled.value()) {
+            sendOffer(player, VoiceControl.TRANSPORT_NONE, "", VoiceFailure.TRANSPORT_UNAVAILABLE);
+            return;
         }
 
+        // Bind endpoint off the server tick thread and off the single-thread voiceGroup event loop
+        java.util.concurrent.CompletableFuture.runAsync(() -> {
+            ensureVoiceEndpoint();
+            voiceGroup.execute(() -> pollTicketAndSendOffer(player, 0));
+        });
+    }
+
+    private void pollTicketAndSendOffer(ServerPlayer player, int attempt) {
+        String ticket = refreshVoiceTicket();
+        if (ticket != null && !ticket.isEmpty()) {
+            dispatchOffer(player, VoiceControl.TRANSPORT_DIALTONE, ticket, null);
+            return;
+        }
+        if (attempt >= MAX_TICKET_POLL_ATTEMPTS) {
+            dispatchOffer(player, VoiceControl.TRANSPORT_NONE, "", VoiceFailure.TRANSPORT_UNAVAILABLE);
+            return;
+        }
+        voiceGroup.schedule(() -> pollTicketAndSendOffer(player, attempt + 1), 200, TimeUnit.MILLISECONDS);
+    }
+
+    private String refreshVoiceTicket() {
+        String current = voiceTicket;
+        if (current != null && !current.isEmpty()) {
+            return current;
+        }
+        DialtoneServerChannel ch = voiceServerChannel;
+        if (ch != null && ch.isActive() && ch.getEndpoint() != null) {
+            String addr = ch.getEndpoint().address();
+            if (addr != null && !addr.isEmpty()) {
+                voiceTicket = addr;
+                return addr;
+            }
+        }
+        return null;
+    }
+
+    private void dispatchOffer(ServerPlayer player, byte transport, String ticket, VoiceFailure failure) {
+        MinecraftServer server = VoiceControl.extractServer(player);
+        if (server != null) {
+            server.execute(() -> sendOffer(player, transport, ticket, failure));
+        } else {
+            sendOffer(player, transport, ticket, failure);
+        }
+    }
+
+    private void sendOffer(ServerPlayer player, byte transport, String ticket, VoiceFailure failure) {
         negotiations.put(player.getStringUUID(),
                 new NegotiationState(Phase.OFFERED, transport, System.currentTimeMillis()));
 

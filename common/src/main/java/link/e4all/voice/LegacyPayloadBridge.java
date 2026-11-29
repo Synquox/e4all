@@ -44,14 +44,6 @@ public final class LegacyPayloadBridge {
         }
     }
 
-    private static boolean classPresent(String resource) {
-        try {
-            return LegacyPayloadBridge.class.getClassLoader().getResource(resource) != null;
-        } catch (Throwable ignored) {
-            return false;
-        }
-    }
-
     private static boolean isLegacyRuntime() {
         Boolean cached = legacyRuntime;
         if (cached != null) return cached;
@@ -133,6 +125,10 @@ public final class LegacyPayloadBridge {
     }
 
     private static Channel channelOf(Connection connection) {
+        if (connection instanceof link.e4all.DialtoneConnectionExtensions ext) {
+            Channel ch = ext.e4mc$channel();
+            if (ch != null) return ch;
+        }
         Class<?> c = connection.getClass();
         while (c != null && c != Object.class) {
             for (Field f : c.getDeclaredFields()) {

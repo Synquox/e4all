@@ -1,0 +1,24 @@
+plugins {
+    id("java-library")
+}
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_1_8
+    targetCompatibility = JavaVersion.VERSION_1_8
+    toolchain.languageVersion.set(JavaLanguageVersion.of(8))
+}
+
+repositories {
+    mavenCentral()
+}
+
+dependencies {
+    compileOnly("io.netty:netty-all:4.0.23.Final")
+    compileOnly("com.google.code.gson:gson:2.8.0")
+    compileOnly("org.tinylog:tinylog-api:2.7.0")
+    api("dev.dirs:directories:26")
+}
+
+tasks.withType(JavaCompile::class.java) {
+    options.encoding = "UTF-8"
+}

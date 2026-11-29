@@ -9,8 +9,31 @@ architectury {
     minecraft = rootProject.minecraft_version
 }
 
+ext {
+    legacyMcVersions = [
+        "1.18", "1.18.1", "1.18.2",
+        "1.19", "1.19.1", "1.19.2", "1.19.3", "1.19.4",
+        "1.20", "1.20.1", "1.20.2", "1.20.3", "1.20.4"
+    ]
+    modernForgeMcVersions = [
+        "1.20.5", "1.20.6",
+        "1.21", "1.21.1", "1.21.2", "1.21.3", "1.21.4", "1.21.5", "1.21.6", "1.21.7", "1.21.8", "1.21.9", "1.21.10", "1.21.11",
+        "26.1", "26.1.1", "26.1.2", "26.2", "26.3"
+    ]
+    modernMcVersions = [
+        "26.1", "26.1.1", "26.1.2", "26.2", "26.3-snapshot-9", "26.3",
+        "26.4-snapshot-1", "26.4-snapshot-2", "26.4-snapshot-3", "26.4-snapshot-4", "26.4-snapshot-5",
+        "26.4-pre-1", "26.4-pre-2"
+    ]
+    neoforgeMcVersions = modernForgeMcVersions + ["26.4-snapshot-1", "26.4-snapshot-2", "26.4-snapshot-3", "26.4-snapshot-4", "26.4-snapshot-5", "26.4-pre-1", "26.4-pre-2"]
+    forgeLegacyMcVersions = legacyMcVersions
+    forgeMcVersions = legacyMcVersions + modernForgeMcVersions
+}
+
 subprojects {
-    def loaderMcVersion = rootProject.findProperty(project.name + "_minecraft_version") ?: rootProject.minecraft_version
+    apply plugin: "architectury-plugin"
+
+    def loaderMcVersion = rootProject.findProperty(project.name.replace("-", "_") + "_minecraft_version") ?: rootProject.findProperty(project.name + "_minecraft_version") ?: rootProject.minecraft_version
     def isMc26Plus = { String v ->
         if (v == null) return false
         try {
@@ -32,126 +55,6 @@ subprojects {
 
     loom {
         silentMojangMappingsLicense()
-        try {
-            def cls = Class.forName("net.fabricmc.loom.util.TinyRemapperLoggerAdapter")
-            def unsafeField = sun.misc.Unsafe.class.getDeclaredField("theUnsafe")
-            unsafeField.setAccessible(true)
-            def unsafe = (sun.misc.Unsafe) unsafeField.get(null)
-            def field = cls.getDeclaredField("LOGGER")
-            def base = unsafe.staticFieldBase(field)
-            def offset = unsafe.staticFieldOffset(field)
-            def orig = unsafe.getObject(base, offset)
-            if (!(orig instanceof java.lang.reflect.Proxy)) {
-                def proxy = java.lang.reflect.Proxy.newProxyInstance(
-                    cls.classLoader,
-                    [org.slf4j.Logger.class] as Class[],
-                    { p, m, args ->
-                        if (m.name == "warn" && args != null && args.length > 0) {
-                            def msg = String.valueOf(args[0])
-                            if (msg.contains("Cannot remap ") && msg.contains("because it does not exist in any of the targets")) {
-                                return null
-                            }
-                        }
-                        return m.invoke(orig, args)
-                    } as java.lang.reflect.InvocationHandler
-                )
-                unsafe.putObject(base, offset, proxy)
-            }
-        } catch (Throwable ignored) {
-        }
-    }
-
-    // bundle android natives and netty dns into the -android jar variant
-    tasks.matching { it.name == "build" }.configureEach {
-        finalizedBy "packageAndroidNatives"
-    }
-
-    tasks.register("packageAndroidNatives") {
-        group = "build"
-        description = "Removes Android Bionic natives from release jars and produces -android variants with them bundled."
-        def projectName = project.name
-        def libsDir = project.layout.buildDirectory.dir("libs").get().asFile
-        doLast {
-            // The common project's jars are Loom intermediates consumed by the platform
-            // builds - never touch them.
-            if (projectName == "common") return
-            if (!libsDir.isDirectory()) return
-            def nativesRoot = rootProject.file("common/src/main/resources/assets/e4all/natives")
-            def releaseJars = libsDir.listFiles().findAll { it.name.endsWith(".jar") &&
-                    !(it.name ==~ /.*(dev|sources|shadow|slim|android).*\.jar/) }
-            // android-only entries: just the bionic natives now, dns classes are gone
-            def androidOnlyPrefix = "assets/e4all/natives/android-"
-            def newestNative = 0L
-            nativesRoot.eachFileRecurse(groovy.io.FileType.FILES) { f ->
-                newestNative = Math.max(newestNative, f.lastModified())
-            }
-            def hasAndroidOnlyEntries = { File f ->
-                def zf = new java.util.zip.ZipFile(f)
-                try {
-                    def entries = zf.entries()
-                    while (entries.hasMoreElements()) {
-                        def name = entries.nextElement().name
-                        if (name.startsWith(androidOnlyPrefix)) return true
-                    }
-                    return false
-                } finally {
-                    zf.close()
-                }
-            }
-            releaseJars.each { jar ->
-                def base = jar.name[0..-5]
-                def androidJar = new File(libsDir, base + "-android.jar")
-                def tmp = new File(libsDir, base + ".tmp.jar")
-                def tmpAndroid = new File(libsDir, base + ".tmp-android.jar")
-
-                // Skip jars that were already processed: the release jar carries none of
-                // the android-only entries and the -android variant is newer than both
-                // the jar and the natives on disk.
-                if (!hasAndroidOnlyEntries(jar) && androidJar.exists() &&
-                        androidJar.lastModified() >= jar.lastModified() &&
-                        androidJar.lastModified() >= newestNative) {
-                    println("e4all: skipping " + jar.name + " (already slim, -android variant up to date)")
-                    return
-                }
-
-                // Release jar: repack without the Android-only entries (no-op if already slim).
-                def zin = new java.util.zip.ZipFile(jar)
-                def zout = new java.util.zip.ZipOutputStream(new FileOutputStream(tmp))
-                // -android variant: same classes as release, plus only aarch64 natives (x86_64 android is emulator-only)
-                def aout = new java.util.zip.ZipOutputStream(new FileOutputStream(tmpAndroid))
-                zin.entries().each { entry ->
-                    def androidOnlyEntry = entry.name.startsWith(androidOnlyPrefix)
-                    if (!androidOnlyEntry) {
-                        aout.putNextEntry(new java.util.zip.ZipEntry(entry.name))
-                        if (!entry.isDirectory()) {
-                            zin.getInputStream(entry).withCloseable { aout << it }
-                        }
-                        aout.closeEntry()
-                    }
-                    if (!androidOnlyEntry) {
-                        zout.putNextEntry(new java.util.zip.ZipEntry(entry.name))
-                        if (!entry.isDirectory()) {
-                            zin.getInputStream(entry).withCloseable { zout << it }
-                        }
-                        zout.closeEntry()
-                    }
-                }
-                nativesRoot.eachFileRecurse(groovy.io.FileType.FILES) { f ->
-                    def rel = "assets/e4all/natives/" + nativesRoot.toPath().relativize(f.toPath()).toString().replace("\\", "/")
-                    if (rel.contains("/android-aarch64/")) {
-                        aout.putNextEntry(new java.util.zip.ZipEntry(rel))
-                        f.withInputStream { aout << it }
-                        aout.closeEntry()
-                    }
-                }
-                zin.close()
-                zout.close()
-                aout.close()
-                java.nio.file.Files.move(tmp.toPath(), jar.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
-                java.nio.file.Files.move(new File(libsDir, base + ".tmp-android.jar").toPath(), androidJar.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
-                println("e4all: slimmed " + jar.name + "; produced " + androidJar.name + " (natives bundled)")
-            }
-        }
     }
 
     dependencies {
@@ -166,7 +69,6 @@ subprojects {
 
 allprojects {
     apply plugin: "java"
-    apply plugin: "architectury-plugin"
     apply plugin: "maven-publish"
 
     base {
@@ -222,8 +124,54 @@ ext.getLatestChangelog = {
 
 tasks.register("viewLatestChangelog") {
     group = "documentation"
-    description "Print the topmost single version section from the full CHANGELOG.md file."
+    description = "Print the topmost single version section from the full CHANGELOG.md file."
     doLast {
         println(getLatestChangelog())
+    }
+}
+
+gradle.projectsEvaluated {
+    def t1 = project(":neoforge").tasks.findByName("publishModrinthNeoForge")
+    def t2 = project.findProject(":forge-legacy")?.tasks?.findByName("publishModrinthForgeLegacy")
+    def t3 = project.findProject(":forge-modern")?.tasks?.findByName("publishModrinthForgeModern")
+    def t4 = project(":fabric").tasks.findByName("publishModrinthFabric")
+    def t5 = project(":fabric").tasks.findByName("publishModrinthFabricModern")
+
+    def curseforgeOrder = [
+        project(":neoforge").tasks.findByName("publishCurseforge"),
+        project.findProject(":forge-legacy")?.tasks?.findByName("publishCurseforge"),
+        project.findProject(":forge-modern")?.tasks?.findByName("publishCurseforge"),
+        project(":fabric").tasks.findByName("publishCurseforge"),
+        project(":fabric").tasks.findByName("publishCurseforgeModern")
+    ].findAll { it != null }
+
+    def publishOrder = [t1, t2, t3, t4, t5].findAll { it != null }
+
+    for (int i = 1; i < publishOrder.size(); i++) {
+        publishOrder[i].mustRunAfter(publishOrder[i - 1])
+    }
+
+    publishOrder.each { t ->
+        t.doLast {
+            println("Completed Modrinth release: ${t.name}. Waiting 2 seconds for timestamp ordering...")
+            sleep(2000)
+        }
+    }
+
+    def allPublishOrder = (publishOrder + curseforgeOrder).unique()
+    for (int i = 1; i < allPublishOrder.size(); i++) {
+        allPublishOrder[i].mustRunAfter(allPublishOrder[i - 1])
+    }
+
+    tasks.register("publishModrinthOrdered") {
+        group = "publishing"
+        description = "Publishes all mod variants to Modrinth in strict sequential order."
+        dependsOn(publishOrder)
+    }
+
+    tasks.register("publishAllOrdered") {
+        group = "publishing"
+        description = "Publishes all configured Modrinth and CurseForge variants in sequence."
+        dependsOn(allPublishOrder)
     }
 }

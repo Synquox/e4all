@@ -2,7 +2,7 @@ package link.e4all.mixin;
 
 import link.e4all.Config;
 import link.e4all.E4allClient;
-import link.e4all.QuiclimeSession;
+import link.e4all.SessionManager;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.server.IntegratedServer;
 import org.spongepowered.asm.mixin.Mixin;
@@ -19,7 +19,7 @@ public class IntegratedServerPauseMixin {
     @Unique
     private static boolean e4all$redirectBroken = false;
 
-    @Redirect(method = "tickServer", at = @At(value = "INVOKE",
+    @Redirect(method = {"tickServer", "m_5703_"}, at = @At(value = "INVOKE",
             target = "Lnet/minecraft/client/Minecraft;isPaused()Z"), require = 0)
     private boolean e4all$keepHostedWorldTicking(Minecraft minecraft) {
         try {
@@ -41,7 +41,6 @@ public class IntegratedServerPauseMixin {
 
     @Unique
     private boolean e4all$isHosting() {
-        QuiclimeSession session = E4allClient.session;
-        return session != null && session.ownsServer((IntegratedServer) (Object) this);
+        return SessionManager.isHosting((IntegratedServer) (Object) this);
     }
 }

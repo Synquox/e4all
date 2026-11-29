@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "quilt_loader": {
+    "group": "link.e4mc",
+    "id": "${mod_id}",
+    "version": "${version}",
+    "metadata": {
+      "name": "e4all Legacy",
+      "description": "Open a LAN server to anyone, anywhere, anytime.",
+      "authors": [
+        "JustPixel",
+        "skyevg",
+        "xhyrom"
+      ],
+      "contact": {
+        "homepage": "https://modrinth.com/mod/e4all/",
+        "issues": "https://github.com/Synquox/e4all/issues",
+        "sources": "https://github.com/Synquox/e4all"
+      },
+      "icon": "assets/${mod_id}/icon.png"
+    },
+    "intermediate_mappings": "net.fabricmc:intermediary",
+    "entrypoints": {
+      "init": "link.e4mc.E4mcClientQuilt"
+    },
+    "depends": [
+      {
+        "id": "quilt_loader",
+        "versions": ">=0.19.1"
+      },
+      {
+        "id": "minecraft",
+        "versions": [
+          "1.16",
+          "1.16.1",
+          "1.16.2",
+          "1.16.3",
+          "1.16.4",
+          "1.16.5"
+        ]
+      }
+    ]
+  },
+  "mixin": "e4all_legacy.mixins.json"
+}

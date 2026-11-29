@@ -18,8 +18,13 @@ public abstract class ShareToLanScreenMixin extends Screen {
         super(component);
     }
 
-    @Inject(method = "init", at = @At("TAIL"), require = 0)
+    @Inject(method = {"init", "method_25426", "m_7856_"}, at = @At("TAIL"), require = 0, remap = false)
     private void e4all$onInit(CallbackInfo ci) {
+        this.e4all$button = ScreenWidgetHelper.updateOrCreateOnlineModeButton(this, this.e4all$button, "ShareToLanScreen");
+    }
+
+    @Inject(method = {"repositionElements", "method_48413"}, at = @At("TAIL"), require = 0, remap = false)
+    private void e4all$onReposition(CallbackInfo ci) {
         this.e4all$button = ScreenWidgetHelper.updateOrCreateOnlineModeButton(this, this.e4all$button, "ShareToLanScreen");
     }
 }

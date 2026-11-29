@@ -1,10 +1,8 @@
 package link.e4all;
 
 import com.google.gson.Gson;
-import com.google.gson.JsonObject;
 import io.netty.bootstrap.Bootstrap;
 import io.netty.bootstrap.ServerBootstrap;
-import io.netty.buffer.ByteBuf;
 import io.netty.channel.*;
 import io.netty.channel.epoll.EpollDatagramChannel;
 import io.netty.channel.epoll.EpollEventLoopGroup;
@@ -17,16 +15,12 @@ import io.netty.channel.nio.NioIoHandler;
 import io.netty.channel.socket.ChannelInputShutdownEvent;
 import io.netty.channel.socket.DatagramChannel;
 import io.netty.channel.socket.nio.NioDatagramChannel;
-import io.netty.handler.codec.ByteToMessageCodec;
 import io.netty.incubator.codec.quic.*;
 import link.e4all.dialtone.DialtoneAddress;
 import link.e4all.dialtone.DialtoneServerChannel;
 import link.e4mc.iroh.Endpoint;
 import net.minecraft.ChatFormatting;
-import net.minecraft.network.chat.ClickEvent;
 import net.minecraft.network.chat.Component;
-import net.minecraft.network.chat.HoverEvent;
-import net.minecraft.network.chat.Style;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -34,180 +28,44 @@ import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
-import java.nio.charset.StandardCharsets;
-import java.time.Duration;
-import java.util.Arrays;
-import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
 public class QuiclimeSession {
     private static final Gson gson = new Gson();
     private static final Logger LOGGER = LoggerFactory.getLogger(E4allClient.MOD_ID);
-    private static final HttpClient HTTP_CLIENT = HttpClient.newBuilder()
-            .connectTimeout(Duration.ofSeconds(5))
-            .followRedirects(HttpClient.Redirect.NORMAL)
-            .build();
 
     private static final int KEEPALIVE_INTERVAL_SECONDS = 15;
     private static final int MAX_IDLE_TIMEOUT_SECONDS = 15;
     private static final int RELAY_CONNECT_TIMEOUT_MS = 15_000;
+    private static final long STOP_WATCHDOG_MS = 5000L;
+    private static final long RELAY_MAP_CACHE_TTL_MS = TimeUnit.MINUTES.toMillis(10);
 
-    private static final String DISCORD_URL = "https://discord.gg/mUYW9Rw2ae";
-
-    private int getKeepaliveInterval() {
-        try { return Config.INSTANCE.keepaliveIntervalSeconds.value(); } catch (Throwable t) { return KEEPALIVE_INTERVAL_SECONDS; }
-    }
-    private int getRelayConnectTimeoutMs() {
-        try { return Config.INSTANCE.relayConnectTimeoutMs.value(); } catch (Throwable t) { return RELAY_CONNECT_TIMEOUT_MS; }
-    }
+    private static final String[] DEFAULT_RELAY_MAP = new String[]{
+        "https://ap.e4mc.link:8443",
+        "https://de.e4mc.link:8443",
+        "https://eu.e4mc.link:8443",
+        "https://jp.e4mc.link:8443",
+        "https://na.e4mc.link:8443",
+        "https://oc.e4mc.link:8443",
+        "https://sg.e4mc.link:8443",
+        "https://us.e4mc.link:8443",
+        "https://cl.e4mc.link:8443",
+        "https://ca.e4mc.link:8443"
+    };
+    private static volatile String[] cachedRelayMap = null;
+    private static volatile long cachedRelayMapExpiresAtMs = 0L;
 
     final ChannelHandler handler;
+    final EventLoopGroup group;
 
     // the world this tunnel belongs to, so a session never outlives it
     private final net.minecraft.server.MinecraftServer ownerServer;
     private final int localPort;
-
-    private static final long STOP_WATCHDOG_MS = 5000L;
-
-    private static class ControlMessageCodec extends ByteToMessageCodec<ControlMessageCodec.ControlMessage> {
-        public ControlMessageCodec() {
-            super();
-        }
-
-        public interface ControlMessage {}
-
-        public static class ProbeCapabilitiesMessageServerbound implements ControlMessage {
-            String kind = "probe_capabilities";
-            public ProbeCapabilitiesMessageServerbound() {}
-        }
-
-        public static class RequestDomainAssignmentMessageServerbound implements ControlMessage {
-            String kind = "request_domain_assignment";
-            public RequestDomainAssignmentMessageServerbound() {}
-        }
-
-        public static class DialtoneRegisterTicketMessageServerbound implements ControlMessage {
-            String kind = "dialtone_register_ticket";
-            String ticket;
-            public DialtoneRegisterTicketMessageServerbound(String ticket) {
-                this.ticket = ticket;
-            }
-        }
-
-        public static class DomainAssignmentCompleteMessageClientbound implements ControlMessage {
-            String kind = "domain_assignment_complete";
-            String domain;
-            public DomainAssignmentCompleteMessageClientbound(String domain) {
-                this.domain = domain;
-            }
-        }
-
-        public static class RequestMessageBroadcastMessageClientbound implements ControlMessage {
-            String kind = "request_message_broadcast";
-            String message;
-            public RequestMessageBroadcastMessageClientbound(String message) {
-                this.message = message;
-            }
-        }
-
-        public static class HasCapabilitiesMessageClientbound implements ControlMessage {
-            String kind = "has_capabilities";
-            String[] caps;
-            public HasCapabilitiesMessageClientbound(String[] caps) {
-                this.caps = caps;
-            }
-        }
-
-        public static class TicketRegisteredMessageClientbound implements ControlMessage {
-            String kind = "ticket_registered";
-            public TicketRegisteredMessageClientbound() {
-            }
-        }
-
-        public static class UnknownMessageMessageClientbound implements ControlMessage {
-            String kind = "unknown_message";
-            public UnknownMessageMessageClientbound() {
-            }
-        }
-
-        @Override
-        protected void encode(ChannelHandlerContext ctx, ControlMessage msg, ByteBuf out) {
-            E4allClient.LOGGER.debug("writing {}", msg);
-            try {
-                byte[] json = gson.toJson(msg).getBytes(StandardCharsets.UTF_8);
-                writeVarInt(out, json.length);
-                out.writeBytes(json);
-            } catch (Throwable e) {
-                E4allClient.LOGGER.error("weird", e);
-            }
-            E4allClient.LOGGER.debug("writing {} bytes", out.readableBytes());
-        }
-
-        @Override
-        protected void decode(ChannelHandlerContext ctx, ByteBuf in, List<Object> out) {
-            in.markReaderIndex();
-            int size = 0;
-            int shift = 0;
-            byte b;
-            do {
-                if (!in.isReadable()) {
-                    in.resetReaderIndex();
-                    return; // Not enough data to read the VarInt
-                }
-                b = in.readByte();
-                size |= (b & 0x7F) << shift;
-                shift += 7;
-                if (shift > 35) {
-                    throw new RuntimeException("VarInt too big");
-                }
-            } while ((b & 0x80) != 0);
-
-            if (in.readableBytes() < size) {
-                in.resetReaderIndex();
-                return; // Not enough data for the full message
-            }
-
-            var buf = new byte[size];
-            in.readBytes(buf);
-            var json = gson.fromJson(new String(buf, StandardCharsets.UTF_8), JsonObject.class);
-            if (json == null) {
-                LOGGER.warn("Received empty/malformed control message");
-                return;
-            }
-            var kindElement = json.get("kind");
-            if (kindElement == null || kindElement.isJsonNull()) {
-                LOGGER.warn("Received control message with no 'kind' field: {}", json);
-                return;
-            }
-            String kind = kindElement.getAsString();
-            switch (kind) {
-                case "domain_assignment_complete":
-                    out.add(gson.fromJson(json, DomainAssignmentCompleteMessageClientbound.class));
-                    break;
-                case "request_message_broadcast":
-                    out.add(gson.fromJson(json, RequestMessageBroadcastMessageClientbound.class));
-                    break;
-                case "has_capabilities":
-                    out.add(gson.fromJson(json, HasCapabilitiesMessageClientbound.class));
-                    break;
-                case "ticket_registered":
-                    out.add(gson.fromJson(json, TicketRegisteredMessageClientbound.class));
-                    break;
-                case "unknown_message":
-                    out.add(gson.fromJson(json, UnknownMessageMessageClientbound.class));
-                    break;
-                default:
-                    LOGGER.warn("Unknown control message kind: {}", kind);
-                    break;
-            }
-        }
-    }
 
     public volatile State state = State.STARTING;
     public volatile Throwable failureCause = null;
@@ -227,7 +85,6 @@ public class QuiclimeSession {
         int port;
     }
 
-    final EventLoopGroup group;
     private volatile DatagramChannel datagramChannel;
     private volatile QuicChannel quicChannel;
     private volatile DialtoneServerChannel dialtoneChannel;
@@ -235,18 +92,16 @@ public class QuiclimeSession {
     private volatile String cachedTicket;
     private volatile ScheduledFuture<?> keepaliveFuture;
     private volatile ScheduledFuture<?> connectWatchdogFuture;
-    private volatile long lastCapabilitiesResponseTime;
     private final AtomicInteger missedKeepaliveCount = new AtomicInteger(0);
+    private final CompletableFuture<Void> stopFuture = new CompletableFuture<>();
+    private final AtomicBoolean stopInitiated = new AtomicBoolean(false);
 
     public QuiclimeSession(ChannelHandler handler, EventLoopGroup group) {
         this(handler, group, null, 0);
     }
 
     public QuiclimeSession(ChannelHandler handler, EventLoopGroup group, net.minecraft.server.MinecraftServer ownerServer) {
-        this.handler = handler;
-        this.group = group;
-        this.ownerServer = ownerServer;
-        this.localPort = 0;
+        this(handler, group, ownerServer, 0);
     }
 
     public QuiclimeSession(ChannelHandler handler, EventLoopGroup group, net.minecraft.server.MinecraftServer ownerServer, int localPort) {
@@ -254,6 +109,14 @@ public class QuiclimeSession {
         this.group = group;
         this.ownerServer = ownerServer;
         this.localPort = localPort;
+    }
+
+    private int getKeepaliveInterval() {
+        try { return Config.INSTANCE.keepaliveIntervalSeconds.value(); } catch (Throwable t) { return KEEPALIVE_INTERVAL_SECONDS; }
+    }
+
+    private int getRelayConnectTimeoutMs() {
+        try { return Config.INSTANCE.relayConnectTimeoutMs.value(); } catch (Throwable t) { return RELAY_CONNECT_TIMEOUT_MS; }
     }
 
     public int localPort() {
@@ -268,7 +131,7 @@ public class QuiclimeSession {
         }
         if (Agnos.isClient()) {
             try {
-                net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
+                net.minecraft.client.Minecraft mc = (net.minecraft.client.Minecraft) Mirror.getMinecraft();
                 if (mc != null && mc.getSingleplayerServer() != null) {
                     int p = mc.getSingleplayerServer().getPort();
                     if (p > 0) return p;
@@ -311,29 +174,26 @@ public class QuiclimeSession {
         }
     }
 
-    private static final String[] DEFAULT_RELAY_MAP = new String[]{
-        "https://ap.e4mc.link:8443",
-        "https://de.e4mc.link:8443",
-        "https://eu.e4mc.link:8443",
-        "https://jp.e4mc.link:8443",
-        "https://na.e4mc.link:8443",
-        "https://oc.e4mc.link:8443",
-        "https://sg.e4mc.link:8443",
-        "https://us.e4mc.link:8443",
-        "https://cl.e4mc.link:8443",
-        "https://ca.e4mc.link:8443"
-    };
-    private static String[] cachedRelayMap = null;
-
     public static synchronized String[] getRelayMap() {
-        if (cachedRelayMap == null) {
-            cachedRelayMap = fetchRelayMap();
-        }
-        return cachedRelayMap;
+        return resolveRelayMap(QuiclimeSession::fetchRelayMap, System.currentTimeMillis());
     }
 
     public static String[] getDefaultRelayMap() {
         return DEFAULT_RELAY_MAP;
+    }
+
+    static synchronized String[] resolveRelayMap(java.util.function.Supplier<String[]> fetcher, long nowMs) {
+        if (cachedRelayMap != null && nowMs < cachedRelayMapExpiresAtMs) {
+            return cachedRelayMap;
+        }
+        String[] fetched = fetcher.get();
+        if (fetched != null && fetched.length > 0) {
+            cachedRelayMap = fetched;
+            cachedRelayMapExpiresAtMs = nowMs + RELAY_MAP_CACHE_TTL_MS;
+            return fetched;
+        }
+        // Fallback is never cached as fresh so transient network failures recover on the next attempt
+        return cachedRelayMap != null ? cachedRelayMap : DEFAULT_RELAY_MAP;
     }
 
     private static String[] fetchRelayMap() {
@@ -349,352 +209,395 @@ public class QuiclimeSession {
         } catch (Throwable t) {
             LOGGER.warn("Failed to fetch dynamic relay map, using default relay list", t);
         }
-        return DEFAULT_RELAY_MAP;
+        return null;
     }
 
     static NetDns.Response httpFetch(URI uri) throws Exception {
-        if (AndroidDetector.isAndroid()) {
-            return NetDns.httpGet(uri);
-        }
-        var request = HttpRequest.newBuilder(uri)
-                .timeout(java.time.Duration.ofSeconds(10))
-                .header("Accept", "application/json")
-                .build();
-        var response = HTTP_CLIENT.send(request, HttpResponse.BodyHandlers.ofString());
-        return new NetDns.Response(response.statusCode(), response.body());
+        return NetDns.httpFetch(uri);
     }
 
     public void start() {
         try {
-            var relayInfo = getRelay();
+            BrokerResponse relayInfo = getRelay();
             LOGGER.info("using relay {}", relayInfo.id);
-            QuicSslContext context = QuicSslContextBuilder
-                    .forClient()
-                    .applicationProtocols("quiclime")
-                    .build();
-            var codec = new QuicClientCodecBuilder()
-                    .sslContext(context)
-                    .sslEngineProvider(it -> context.newEngine(it.alloc(), relayInfo.host, relayInfo.port))
-                    .initialMaxStreamsBidirectional(512)
-                    .maxIdleTimeout(MAX_IDLE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-                    .initialMaxData(4611686018427387903L)
-                    .initialMaxStreamDataBidirectionalRemote(1250000)
-                    .initialMaxStreamDataBidirectionalLocal(1250000)
-                    .initialMaxStreamDataUnidirectional(1250000)
-                    .build();
-            Class<? extends DatagramChannel> channelClass = null;
-            if (group instanceof EpollEventLoopGroup) {
-                channelClass = EpollDatagramChannel.class;
-            } else if (group instanceof NioEventLoopGroup) {
-                channelClass = NioDatagramChannel.class;
-            } else if (group instanceof KQueueEventLoopGroup) {
-                channelClass = KQueueDatagramChannel.class;
-            } else if (group instanceof MultiThreadIoEventLoopGroup mig) {
-                if (mig.isIoType(EpollIoHandler.class)) {
-                    channelClass = EpollDatagramChannel.class;
-                } else if (mig.isIoType(NioIoHandler.class)) {
-                    channelClass = NioDatagramChannel.class;
-                } else if (mig.isIoType(KQueueIoHandler.class)) {
-                    channelClass = KQueueDatagramChannel.class;
-                } else {
-                    throw new RuntimeException("Unknown IoHandler type in MultiThreadIoEventLoopGroup: " + mig);
-                }
-            } else {
-                throw new RuntimeException("Unknown EventLoopGroup " + group.getClass().getName());
-            }
+            ChannelHandler codec = buildQuicCodec(relayInfo);
+            Class<? extends DatagramChannel> channelClass = resolveDatagramChannelClass(group);
+
             new Bootstrap()
                     .group(group)
                     .channel(channelClass)
                     .handler(codec)
                     .bind(0)
-                    .addListener(datagramChannelFuture -> {
-                if (!datagramChannelFuture.isSuccess()) {
-                    fail(datagramChannelFuture.cause());
-                    return;
-                }
-                if (state == State.STOPPING || state == State.STOPPED) {
-                    ((ChannelFuture) datagramChannelFuture).channel().close();
-                    return;
-                }
-                datagramChannel = (DatagramChannel) ((ChannelFuture) datagramChannelFuture).channel();
-                startConnectWatchdog(datagramChannel.eventLoop());
-                QuicChannel.newBootstrap(datagramChannel)
-                        .streamOption(ChannelOption.ALLOW_HALF_CLOSURE, false)
-                        .streamHandler(new ChannelInitializer<QuicStreamChannel>() {
-                            @Override
-                            protected void initChannel(QuicStreamChannel ch) {
-                                ch.config().setAllowHalfClosure(false);
-                                State current = state;
-                                if (current == State.STOPPING || current == State.STOPPED || current == State.UNHEALTHY) {
-                                    LOGGER.info("e4all: closing relay stream, session is {}", current);
-                                    ch.close();
-                                    return;
-                                }
-                                ch.pipeline().addLast("e4all$halfClosureHandler", new ChannelInboundHandlerAdapter() {
-                                    @Override
-                                    public void userEventTriggered(ChannelHandlerContext ctx, Object evt) throws Exception {
-                                        if (evt instanceof ChannelInputShutdownEvent) {
-                                            ctx.close();
-                                            return;
-                                        }
-                                        super.userEventTriggered(ctx, evt);
-                                    }
-                                });
-                                // relay streams carry game traffic only, voice moved to
-                                // direct transports (2.1.0)
-                                ch.pipeline().addLast(handler);
-                            }
-                        })
-                        .handler(new ChannelInboundHandlerAdapter() {
-                            @Override
-                            public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) throws Exception {
-                                super.exceptionCaught(ctx, cause);
-                                LOGGER.warn("QUIC channel exception", cause);
-                                fail(cause);
-                            }
-
-                            @Override
-                            public void channelInactive(ChannelHandlerContext ctx) throws Exception {
-                                super.channelInactive(ctx);
-                                LOGGER.warn("QUIC channel became inactive (relay connection lost)");
-                                cancelKeepalive();
-                                stopWithRelayLostMessage();
-                            }
-                        })
-                        .remoteAddress(new InetSocketAddress(resolvePreferIpv4(relayInfo.host), relayInfo.port))
-                        .connect()
-                        .addListener(quicChannelFuture -> {
-                    cancelConnectWatchdog();
-                    if (!quicChannelFuture.isSuccess()) {
-                        fail(quicChannelFuture.cause());
-                        return;
-                    }
-                    if (state == State.STOPPING || state == State.STOPPED) {
-                        return;
-                    }
-                    quicChannel = (QuicChannel) quicChannelFuture.get();
-
-                    // Start QUIC-level keepalive pings to prevent idle timeout
-                    startKeepalive(quicChannel);
-
-                    quicChannel.createStream(QuicStreamType.BIDIRECTIONAL,
-                            new ChannelInitializer<QuicStreamChannel>() {
-                                @Override
-                                protected void initChannel(QuicStreamChannel ch) {
-                            ch.pipeline().addLast(new ControlMessageCodec(), new SimpleChannelInboundHandler<ControlMessageCodec.ControlMessage>() {
-                                @Override
-                                protected void channelRead0(ChannelHandlerContext ctx, ControlMessageCodec.ControlMessage msg) {
-                                    // any inbound message proves liveness; has_capabilities alone is unreliable here
-                                    lastCapabilitiesResponseTime = System.currentTimeMillis();
-                                    missedKeepaliveCount.set(0);
-                                    if (msg instanceof ControlMessageCodec.DomainAssignmentCompleteMessageClientbound) {
-                                        state = State.STARTED;
-
-                                        if (!Agnos.isClient()) {
-                                            LOGGER.warn("e4all running on Dedicated Server; This works, but isn't recommended as e4all is designed for short-lived LAN servers");
-                                        }
-                                        String domain = ((ControlMessageCodec.DomainAssignmentCompleteMessageClientbound) msg).domain;
-                                        boolean isReassignment = assignedDomain != null;
-                                        String oldDomain = assignedDomain;
-                                        assignedDomain = domain;
-                                        if (isReassignment) {
-                                            LOGGER.info("Domain reassigned: {} (was: {})", domain, oldDomain);
-                                        } else {
-                                            LOGGER.info("Domain assigned: {}", domain);
-                                        }
-                                        if (Agnos.isClient()) {
-                                            try {
-                                                int port = localPort();
-                                                if (port <= 0) {
-                                                    port = 25565;
-                                                }
-                                                String cleanDomain = domain;
-                                                if (domain.contains(":")) {
-                                                    int idx = domain.lastIndexOf(':');
-                                                    try {
-                                                        port = Integer.parseInt(domain.substring(idx + 1));
-                                                        cleanDomain = domain.substring(0, idx);
-                                                    } catch (NumberFormatException ignored) {}
-                                                }
-
-                                                boolean isOffline = Config.INSTANCE.offlineMode.value();
-                                                boolean hideDomain = Config.INSTANCE.hideDomainInChat.value();
-
-                                                Component box = HostedWorldChatBox.create(cleanDomain, port, isOffline, hideDomain);
-                                                Mirror.addMessage(box);
-
-                                                if (isReassignment) {
-                                                    LOGGER.info("Domain reassigned: {} (was: {})", domain, oldDomain);
-                                                }
-                                                if (!isReassignment && isOffline) {
-                                                    Config.INSTANCE.offlineWarningShown.setValue(true, true);
-                                                    LOGGER.warn("e4all: Offline mode enabled, mojang auth is disabled for this session.");
-                                                }
-                                                // one-time welcome message for the host (first assignment only)
-                                                if (!isReassignment && !Config.INSTANCE.welcomeShown.value()) {
-                                                    Config.INSTANCE.welcomeShown.setValue(true, true);
-                                                    Mirror.addMessage(Mirror.append(
-                                                            E4allClient.welcomeHeader(),
-                                                            Mirror.append(Mirror.literal("\n"),
-                                                                    Mirror.translatable("text.e4all_minecraft.welcome.hint"))));
-                                                }
-                                            } catch (Throwable t) {
-                                                LOGGER.error("Failed to format or send domain assigned message", t);
-                                                Mirror.addMessage(Mirror.literal("e4all: Domain assigned: " + domain));
-                                            }
-                                        }
-                                    }
-                                    if (msg instanceof ControlMessageCodec.RequestMessageBroadcastMessageClientbound) {
-                                        if (Agnos.isClient()) {
-                                            Mirror.addMessage(Mirror.literal(((ControlMessageCodec.RequestMessageBroadcastMessageClientbound) msg).message));
-                                        }
-                                    }
-                                    if (msg instanceof ControlMessageCodec.UnknownMessageMessageClientbound) {
-                                        LOGGER.debug("Relay replied unknown_message to a control message (expected after domain assignment)");
-                                    }
-                                    if (msg instanceof ControlMessageCodec.HasCapabilitiesMessageClientbound) {
-                                        var streamChannel = ctx.channel();
-                                        boolean hasDialtoneSidecar = false;
-                                        for (String cap : ((ControlMessageCodec.HasCapabilitiesMessageClientbound) msg).caps) {
-                                            if (cap.equals("dialtone_sidecar")) {
-                                                hasDialtoneSidecar = true;
-                                                break;
-                                            }
-                                        }
-                                        if (hasDialtoneSidecar
-                                                && Config.INSTANCE.dialtoneHostEnabled.value()
-                                                && (!AndroidDetector.isAndroid() || AndroidNatives.hasIrohNative())) {
-                                            // endpoint alive: re-register ticket instead of re-binding
-                                            if (dialtoneChannel != null && dialtoneChannel.isActive()) {
-                                                LOGGER.info("Dialtone endpoint still alive, re-registering ticket");
-                                                String ticket = cachedTicket;
-                                                if (ticket != null) {
-                                                    streamChannel
-                                                            .writeAndFlush(new ControlMessageCodec.DialtoneRegisterTicketMessageServerbound(ticket))
-                                                            .addListener(ignored -> LOGGER.info("notified server of our ticket (re-registered)"));
-                                                } else {
-                                                    LOGGER.warn("Dialtone endpoint alive but no cached ticket to re-register");
-                                                }
-                                            } else {
-                                                if (dialtoneChannel != null) {
-                                                    LOGGER.info("Dialtone endpoint was unhealthy, recreating");
-                                                    try { dialtoneChannel.close(); } catch (Throwable ignored) {}
-                                                    dialtoneChannel = null;
-                                                }
-                                                LOGGER.info("Binding new Dialtone endpoint");
-                                                new ServerBootstrap()
-                                                    .channel(DialtoneServerChannel.class)
-                                                    .handler(new ChannelInboundHandlerAdapter() {
-                                                        @Override
-                                                        public void userEventTriggered(ChannelHandlerContext ctx, Object evt) throws Exception {
-                                                            super.userEventTriggered(ctx, evt);
-                                                            if (evt instanceof DialtoneAddress addr) {
-                                                                var ticket = addr.actualAddress;
-                                                                if (Config.INSTANCE.dialtoneSanitizeTicket.value()) {
-                                                                    ticket = Endpoint.sanitizeTicket(ticket);
-                                                                }
-                                                                String fullTicket = "v1_" + ticket;
-                                                                cachedTicket = fullTicket;
-                                                                streamChannel
-                                                                        .writeAndFlush(new ControlMessageCodec.DialtoneRegisterTicketMessageServerbound(fullTicket))
-                                                                        .addListener(ignored -> LOGGER.info("notified server of our ticket"));
-                                                            }
-                                                        }
-                                                    })
-                                                    .childHandler(new ChannelInitializer<Channel>() {
-                                                        @Override
-                                                        protected void initChannel(Channel ch) {
-                                                            ch.pipeline().addLast("voiceRouter",
-                                                                    new link.e4all.voice.VoiceStreamRouter(handler));
-                                                        }
-                                                    })
-                                                    .group(group)
-                                                    .localAddress(new DialtoneAddress(""))
-                                                    .bind()
-                                                    .addListener(dialtoneChannelFuture -> {
-                                                        if (!dialtoneChannelFuture.isSuccess()) {
-                                                            fail(dialtoneChannelFuture.cause());
-                                                            return;
-                                                        }
-                                                        dialtoneChannel = (DialtoneServerChannel) dialtoneChannelFuture.get();
-                                                    });
-                                            }
-                                        }
-                                    }
-                                }
-                            });
-                        }
-                    }).addListener(it -> {
-                        if (!it.isSuccess()) {
-                            fail(it.cause());
-                            return;
-                        }
-                        QuicStreamChannel streamChannel = (QuicStreamChannel) it.getNow();
-                        controlStreamChannel = streamChannel;
-                        LOGGER.info("control channel open: {}", streamChannel);
-                        streamChannel
-                                .writeAndFlush(new ControlMessageCodec.ProbeCapabilitiesMessageServerbound())
-                                .addListener(f -> {
-                                    if (!f.isSuccess()) {
-                                        LOGGER.warn("ProbeCapabilities write failed", f.cause());
-                                        fail(f.cause());
-                                    } else {
-                                        LOGGER.info("probing capabilities");
-                                    }
-                                });
-                        streamChannel
-                                .writeAndFlush(new ControlMessageCodec.RequestDomainAssignmentMessageServerbound())
-                                .addListener(f -> {
-                                    if (!f.isSuccess()) {
-                                        LOGGER.warn("RequestDomainAssignment write failed", f.cause());
-                                        fail(f.cause());
-                                    } else {
-                                        LOGGER.info("control channel write complete");
-                                    }
-                                });
-                        quicChannel.closeFuture().addListener(ignored -> datagramChannel.close());
-                    });
-                });
-            });
+                    .addListener(future -> onDatagramBound((ChannelFuture) future, relayInfo));
         } catch (Throwable e) {
             failWithDiagnostics(e);
         }
+    }
+
+    private static ChannelHandler buildQuicCodec(BrokerResponse relayInfo) {
+        QuicSslContext context = QuicSslContextBuilder
+                .forClient()
+                .applicationProtocols("quiclime")
+                .build();
+        return new QuicClientCodecBuilder()
+                .sslContext(context)
+                .sslEngineProvider(it -> context.newEngine(it.alloc(), relayInfo.host, relayInfo.port))
+                .initialMaxStreamsBidirectional(512)
+                .maxIdleTimeout(MAX_IDLE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .initialMaxData(4611686018427387903L)
+                .initialMaxStreamDataBidirectionalRemote(1250000)
+                .initialMaxStreamDataBidirectionalLocal(1250000)
+                .initialMaxStreamDataUnidirectional(1250000)
+                .build();
+    }
+
+    private static Class<? extends DatagramChannel> resolveDatagramChannelClass(EventLoopGroup group) {
+        if (group instanceof EpollEventLoopGroup) {
+            return EpollDatagramChannel.class;
+        } else if (group instanceof NioEventLoopGroup) {
+            return NioDatagramChannel.class;
+        } else if (group instanceof KQueueEventLoopGroup) {
+            return KQueueDatagramChannel.class;
+        } else if (group instanceof MultiThreadIoEventLoopGroup mig) {
+            if (mig.isIoType(EpollIoHandler.class)) {
+                return EpollDatagramChannel.class;
+            } else if (mig.isIoType(NioIoHandler.class)) {
+                return NioDatagramChannel.class;
+            } else if (mig.isIoType(KQueueIoHandler.class)) {
+                return KQueueDatagramChannel.class;
+            }
+            throw new RuntimeException("Unknown IoHandler type in MultiThreadIoEventLoopGroup: " + mig);
+        }
+        throw new RuntimeException("Unknown EventLoopGroup " + group.getClass().getName());
+    }
+
+    private void onDatagramBound(ChannelFuture datagramChannelFuture, BrokerResponse relayInfo) {
+        if (!datagramChannelFuture.isSuccess()) {
+            fail(datagramChannelFuture.cause());
+            return;
+        }
+        if (state == State.STOPPING || state == State.STOPPED) {
+            datagramChannelFuture.channel().close();
+            return;
+        }
+        DatagramChannel dc = (DatagramChannel) datagramChannelFuture.channel();
+        datagramChannel = dc;
+        startConnectWatchdog(dc.eventLoop());
+
+        try {
+            InetSocketAddress remote = new InetSocketAddress(resolvePreferIpv4(relayInfo.host), relayInfo.port);
+            QuicChannel.newBootstrap(dc)
+                    .streamOption(ChannelOption.ALLOW_HALF_CLOSURE, false)
+                    .streamHandler(createRelayStreamInitializer())
+                    .handler(createQuicChannelHandler())
+                    .remoteAddress(remote)
+                    .connect()
+                    .addListener(this::onQuicConnected);
+        } catch (Throwable t) {
+            cancelConnectWatchdog();
+            fail(t);
+        }
+    }
+
+    private ChannelInitializer<QuicStreamChannel> createRelayStreamInitializer() {
+        return new ChannelInitializer<>() {
+            @Override
+            protected void initChannel(QuicStreamChannel ch) {
+                ch.config().setAllowHalfClosure(false);
+                State current = state;
+                if (current == State.STOPPING || current == State.STOPPED || current == State.UNHEALTHY) {
+                    LOGGER.info("e4all: closing relay stream, session is {}", current);
+                    ch.close();
+                    return;
+                }
+                ch.pipeline().addLast("e4all$halfClosureHandler", new ChannelInboundHandlerAdapter() {
+                    @Override
+                    public void userEventTriggered(ChannelHandlerContext ctx, Object evt) throws Exception {
+                        if (evt instanceof ChannelInputShutdownEvent) {
+                            ctx.close();
+                            return;
+                        }
+                        super.userEventTriggered(ctx, evt);
+                    }
+                });
+                // relay streams carry game traffic only, voice moved to direct transports (2.1.0)
+                ch.pipeline().addLast(handler);
+            }
+        };
+    }
+
+    private ChannelInboundHandler createQuicChannelHandler() {
+        return new ChannelInboundHandlerAdapter() {
+            @Override
+            public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) throws Exception {
+                super.exceptionCaught(ctx, cause);
+                LOGGER.warn("QUIC channel exception", cause);
+                fail(cause);
+            }
+
+            @Override
+            public void channelInactive(ChannelHandlerContext ctx) throws Exception {
+                super.channelInactive(ctx);
+                LOGGER.warn("QUIC channel became inactive (relay connection lost)");
+                cancelKeepalive();
+                stopWithRelayLostMessage();
+            }
+        };
+    }
+
+    private void onQuicConnected(io.netty.util.concurrent.Future<? super QuicChannel> quicChannelFuture) {
+        cancelConnectWatchdog();
+        if (!quicChannelFuture.isSuccess()) {
+            fail(quicChannelFuture.cause());
+            return;
+        }
+        if (state == State.STOPPING || state == State.STOPPED) {
+            return;
+        }
+        QuicChannel qc = (QuicChannel) quicChannelFuture.getNow();
+        quicChannel = qc;
+        startKeepalive(qc);
+
+        qc.createStream(QuicStreamType.BIDIRECTIONAL, createControlStreamInitializer())
+                .addListener(it -> onControlStreamCreated(it, qc));
+    }
+
+    private ChannelInitializer<QuicStreamChannel> createControlStreamInitializer() {
+        return new ChannelInitializer<>() {
+            @Override
+            protected void initChannel(QuicStreamChannel ch) {
+                ch.pipeline().addLast(new QuiclimeControlCodec(), new SimpleChannelInboundHandler<QuiclimeControlCodec.ControlMessage>() {
+                    @Override
+                    protected void channelRead0(ChannelHandlerContext ctx, QuiclimeControlCodec.ControlMessage msg) {
+                        handleControlMessage(ctx, msg);
+                    }
+                });
+            }
+        };
+    }
+
+    private void onControlStreamCreated(io.netty.util.concurrent.Future<? super QuicStreamChannel> it, QuicChannel qc) {
+        if (!it.isSuccess()) {
+            fail(it.cause());
+            return;
+        }
+        QuicStreamChannel streamChannel = (QuicStreamChannel) it.getNow();
+        controlStreamChannel = streamChannel;
+        LOGGER.info("control channel open: {}", streamChannel);
+        streamChannel
+                .writeAndFlush(new QuiclimeControlCodec.ProbeCapabilitiesMessageServerbound())
+                .addListener(f -> {
+                    if (!f.isSuccess()) {
+                        LOGGER.warn("ProbeCapabilities write failed", f.cause());
+                        fail(f.cause());
+                    } else {
+                        LOGGER.info("probing capabilities");
+                    }
+                });
+        streamChannel
+                .writeAndFlush(new QuiclimeControlCodec.RequestDomainAssignmentMessageServerbound())
+                .addListener(f -> {
+                    if (!f.isSuccess()) {
+                        LOGGER.warn("RequestDomainAssignment write failed", f.cause());
+                        fail(f.cause());
+                    } else {
+                        LOGGER.info("control channel write complete");
+                    }
+                });
+        DatagramChannel dc = datagramChannel;
+        if (dc != null) {
+            qc.closeFuture().addListener(ignored -> dc.close());
+        }
+    }
+
+    private void handleControlMessage(ChannelHandlerContext ctx, QuiclimeControlCodec.ControlMessage msg) {
+        // any inbound message proves liveness; has_capabilities alone is unreliable here
+        missedKeepaliveCount.set(0);
+
+        if (msg instanceof QuiclimeControlCodec.DomainAssignmentCompleteMessageClientbound dac) {
+            handleDomainAssigned(dac.domain);
+        } else if (msg instanceof QuiclimeControlCodec.RequestMessageBroadcastMessageClientbound broadcast) {
+            if (Agnos.isClient()) {
+                Mirror.addMessage(Mirror.literal(broadcast.message));
+            }
+        } else if (msg instanceof QuiclimeControlCodec.UnknownMessageMessageClientbound) {
+            LOGGER.debug("Relay replied unknown_message to a control message (expected after domain assignment)");
+        } else if (msg instanceof QuiclimeControlCodec.HasCapabilitiesMessageClientbound hasCaps) {
+            handleCapabilities(ctx.channel(), hasCaps.caps);
+        }
+    }
+
+    private void handleDomainAssigned(String domain) {
+        state = State.STARTED;
+
+        if (!Agnos.isClient()) {
+            LOGGER.warn("e4all running on Dedicated Server; This works, but isn't recommended as e4all is designed for short-lived LAN servers");
+        }
+        boolean isReassignment = assignedDomain != null;
+        String oldDomain = assignedDomain;
+        assignedDomain = domain;
+        if (isReassignment) {
+            LOGGER.info("Domain reassigned: {} (was: {})", domain, oldDomain);
+        } else {
+            LOGGER.info("Domain assigned: {}", domain);
+        }
+        if (!Agnos.isClient()) {
+            return;
+        }
+        try {
+            int port = localPort();
+            if (port <= 0) {
+                port = 25565;
+            }
+            String cleanDomain = domain;
+            if (domain.contains(":")) {
+                int idx = domain.lastIndexOf(':');
+                try {
+                    port = Integer.parseInt(domain.substring(idx + 1));
+                    cleanDomain = domain.substring(0, idx);
+                } catch (NumberFormatException ignored) {}
+            }
+
+            boolean isOffline = Config.INSTANCE.offlineMode.value();
+            boolean hideDomain = Config.INSTANCE.hideDomainInChat.value();
+
+            Component box = HostedWorldChatBox.create(cleanDomain, port, isOffline, hideDomain);
+            Mirror.addMessage(box);
+
+            if (isReassignment) {
+                LOGGER.info("Domain reassigned: {} (was: {})", domain, oldDomain);
+            }
+            if (!isReassignment && isOffline) {
+                Config.INSTANCE.offlineWarningShown.setValue(true, true);
+                LOGGER.warn("e4all: Offline mode enabled, mojang auth is disabled for this session.");
+                if (!E4allClient.isWhitelistEnabled(ownerServer)) {
+                    Mirror.addMessage(Mirror.translatable("text.e4all_minecraft.offlineModeWhitelistHint"));
+                }
+            }
+            if (!isReassignment && !Config.INSTANCE.welcomeShown.value()) {
+                Config.INSTANCE.welcomeShown.setValue(true, true);
+                Mirror.addMessage(Mirror.append(
+                        E4allClient.welcomeHeader(),
+                        Mirror.append(Mirror.literal("\n"),
+                                Mirror.translatable("text.e4all_minecraft.welcome.hint"))));
+            }
+        } catch (Throwable t) {
+            LOGGER.error("Failed to format or send domain assigned message", t);
+            Mirror.addMessage(Mirror.literal("e4all: Domain assigned: " + domain));
+        }
+    }
+
+    private void handleCapabilities(Channel streamChannel, String[] caps) {
+        boolean hasDialtoneSidecar = false;
+        if (caps != null) {
+            for (String cap : caps) {
+                if ("dialtone_sidecar".equals(cap)) {
+                    hasDialtoneSidecar = true;
+                    break;
+                }
+            }
+        }
+        boolean nativeReady = AndroidDetector.isAndroid()
+                ? AndroidNatives.hasIrohNative()
+                : link.e4all.natives.DesktopNatives.isLoaded();
+        if (!hasDialtoneSidecar || !Config.INSTANCE.dialtoneHostEnabled.value() || !nativeReady) {
+            return;
+        }
+        // endpoint alive: re-register ticket instead of re-binding
+        if (dialtoneChannel != null && dialtoneChannel.isActive()) {
+            LOGGER.info("Dialtone endpoint still alive, re-registering ticket");
+            String ticket = cachedTicket;
+            if (ticket != null) {
+                streamChannel
+                        .writeAndFlush(new QuiclimeControlCodec.DialtoneRegisterTicketMessageServerbound(ticket))
+                        .addListener(ignored -> LOGGER.info("notified server of our ticket (re-registered)"));
+            } else {
+                LOGGER.warn("Dialtone endpoint alive but no cached ticket to re-register");
+            }
+            return;
+        }
+        if (dialtoneChannel != null) {
+            LOGGER.info("Dialtone endpoint was unhealthy, recreating");
+            try { dialtoneChannel.close(); } catch (Throwable ignored) {}
+            dialtoneChannel = null;
+        }
+        bindDialtoneServer(streamChannel);
+    }
+
+    private void bindDialtoneServer(Channel streamChannel) {
+        LOGGER.info("Binding new Dialtone endpoint");
+        new ServerBootstrap()
+                .channel(DialtoneServerChannel.class)
+                .handler(new ChannelInboundHandlerAdapter() {
+                    @Override
+                    public void userEventTriggered(ChannelHandlerContext ctx, Object evt) throws Exception {
+                        super.userEventTriggered(ctx, evt);
+                        if (evt instanceof DialtoneAddress addr) {
+                            String ticket = addr.actualAddress;
+                            if (Config.INSTANCE.dialtoneSanitizeTicket.value()) {
+                                ticket = Endpoint.sanitizeTicket(ticket);
+                            }
+                            String fullTicket = "v1_" + ticket;
+                            cachedTicket = fullTicket;
+                            streamChannel
+                                    .writeAndFlush(new QuiclimeControlCodec.DialtoneRegisterTicketMessageServerbound(fullTicket))
+                                    .addListener(ignored -> LOGGER.info("notified server of our ticket"));
+                        }
+                    }
+                })
+                .childHandler(new ChannelInitializer<>() {
+                    @Override
+                    protected void initChannel(Channel ch) {
+                        ch.pipeline().addLast("voiceRouter",
+                                new link.e4all.voice.VoiceStreamRouter(handler));
+                    }
+                })
+                .group(group)
+                .localAddress(new DialtoneAddress(""))
+                .bind()
+                .addListener(dialtoneChannelFuture -> {
+                    if (!dialtoneChannelFuture.isSuccess()) {
+                        fail(dialtoneChannelFuture.cause());
+                        return;
+                    }
+                    dialtoneChannel = (DialtoneServerChannel) dialtoneChannelFuture.get();
+                });
     }
 
     private void startKeepalive(QuicChannel channel) {
         cancelKeepalive();
         int interval = getKeepaliveInterval();
         keepaliveFuture = channel.eventLoop().scheduleAtFixedRate(() -> {
-                if (!channel.isActive()) {
-                    cancelKeepalive();
-                    return;
-                }
-                QuicStreamChannel ctrlStream = controlStreamChannel;
-                if (ctrlStream == null || !ctrlStream.isActive()) {
-                    LOGGER.debug("Keepalive skipped: control stream not available");
-                    return;
-                }
-                try {
-                    ctrlStream.writeAndFlush(new ControlMessageCodec.ProbeCapabilitiesMessageServerbound())
-                            .addListener(f -> {
-                                if (!f.isSuccess()) {
-                                    LOGGER.warn("Keepalive probe_capabilities write failed", f.cause());
-                                }
-                            });
-                    int missed = missedKeepaliveCount.incrementAndGet();
-                    if (missed >= 3) {
-                        LOGGER.warn("Relay link unhealthy: {} consecutive keepalive probes unanswered; recycling the relay connection", missed);
-                        if (missed == 3) {
-                            try {
-                                channel.close();
-                            } catch (Throwable t) {
-                                LOGGER.debug("e4all: error closing unhealthy relay channel", t);
+            if (!channel.isActive()) {
+                cancelKeepalive();
+                return;
+            }
+            QuicStreamChannel ctrlStream = controlStreamChannel;
+            if (ctrlStream == null || !ctrlStream.isActive()) {
+                LOGGER.debug("Keepalive skipped: control stream not available");
+                return;
+            }
+            try {
+                ctrlStream.writeAndFlush(new QuiclimeControlCodec.ProbeCapabilitiesMessageServerbound())
+                        .addListener(f -> {
+                            if (!f.isSuccess()) {
+                                LOGGER.warn("Keepalive probe_capabilities write failed", f.cause());
                             }
+                        });
+                int missed = missedKeepaliveCount.incrementAndGet();
+                if (missed >= 3) {
+                    LOGGER.warn("Relay link unhealthy: {} consecutive keepalive probes unanswered; recycling the relay connection", missed);
+                    if (missed == 3) {
+                        try {
+                            channel.close();
+                        } catch (Throwable t) {
+                            LOGGER.debug("e4all: error closing unhealthy relay channel", t);
                         }
                     }
-                } catch (Throwable t) {
-                    LOGGER.warn("Keepalive probe failed", t);
                 }
+            } catch (Throwable t) {
+                LOGGER.warn("Keepalive probe failed", t);
+            }
         }, interval, interval, TimeUnit.SECONDS);
     }
 
@@ -758,18 +661,16 @@ public class QuiclimeSession {
         return null;
     }
 
-    private static Component withDiscordHelp(String message) {
-        Component discordLink = Mirror.withStyle(
-                Mirror.literal(DISCORD_URL),
-                style -> {
-                    Style styled = style.withColor(ChatFormatting.AQUA).withUnderlined(true);
-                    ClickEvent open = Mirror.openUrlEvent(DISCORD_URL);
-                    if (open != null) styled = styled.withClickEvent(open);
-                    return styled;
-                }
+    private static Component withDiscordHelp(Component message) {
+        Component discordLink = Mirror.style(
+                Mirror.literal(E4allClient.DISCORD_URL),
+                ChatFormatting.AQUA,
+                true,
+                Mirror.openUrlEvent(E4allClient.DISCORD_URL),
+                null
         );
         return Mirror.append(
-                Mirror.literal(message + " Need help? Join my Discord: "),
+                Mirror.append(message, Mirror.translatable("text.e4all_minecraft.help.discordSuffix")),
                 discordLink
         );
     }
@@ -782,10 +683,11 @@ public class QuiclimeSession {
         cancelScheduledTasks();
         cleanupChannels();
         closeVoiceStreams();
+        stopFuture.complete(null);
         LOGGER.warn("e4all: relay connection lost, session stopped");
         if (Agnos.isClient()) {
             Mirror.addMessage(withDiscordHelp(
-                    "e4all: Relay connection lost. Re-open to LAN or run /e4all restart to host again."));
+                    Mirror.translatable("text.e4all_minecraft.relayLostShort")));
         }
     }
 
@@ -797,6 +699,7 @@ public class QuiclimeSession {
         cancelScheduledTasks();
         cleanupChannels();
         closeVoiceStreams();
+        stopFuture.complete(null);
 
         boolean nativeError = findNativeLoadError(e) != null;
         E4allClient.LOGGER.error("e4all: relay session failed" + (nativeError ? " (native library load failure)" : ""), e);
@@ -807,9 +710,9 @@ public class QuiclimeSession {
             if (message != null && !message.isBlank()) {
                 reason = reason + ": " + message;
             }
-            String text = "e4all: could not host the world (" + reason + "). Re-open to LAN or run /e4all restart to try again.";
+            Component text = Mirror.translatable("text.e4all_minecraft.hostFailed", reason);
             if (nativeError) {
-                text += " A required native library could not be loaded (on Windows this is often Smart App Control).";
+                text = Mirror.append(text, Mirror.translatable("text.e4all_minecraft.hostFailed.nativeHint"));
             }
 
             Mirror.addMessage(withDiscordHelp(text));
@@ -823,8 +726,7 @@ public class QuiclimeSession {
             AndroidDetector.DetectionResult androidCheck = AndroidDetector.detect();
             if (androidCheck.isAndroid()) {
                 E4allClient.LOGGER.error("e4all: Failed to load the QUIC native library on Android. " +
-                        "Make sure you are running the -android variant of the jar (it bundles the Bionic build) " +
-                        "and that the extracted native is writable/executable. " +
+                        "Make sure the Android native download completed and the verified cache is readable. " +
                         "Detection: {}. Linker error: {}", androidCheck.reason(), linkError.getMessage(), e);
             } else {
                 E4allClient.LOGGER.error("e4all: Failed to load native QUIC library. " +
@@ -846,7 +748,14 @@ public class QuiclimeSession {
         }
     }
 
-    public void stop() {
+    public CompletableFuture<Void> stop() {
+        if (state == State.STOPPED) {
+            stopFuture.complete(null);
+            return stopFuture;
+        }
+        if (!stopInitiated.compareAndSet(false, true)) {
+            return stopFuture;
+        }
         state = State.STOPPING;
         cancelScheduledTasks();
         controlStreamChannel = null;
@@ -854,35 +763,38 @@ public class QuiclimeSession {
         // async, a stuck native close would freeze the game here
         afterCloseIfPresent(dialtoneChannel, q -> afterCloseIfPresent(quicChannel, a -> afterCloseIfPresent(datagramChannel, b -> markStopped())));
         scheduleStopWatchdog();
+        return stopFuture;
     }
 
     public void stopSync() {
-        stop();
+        CompletableFuture<Void> future = stop();
+        try {
+            future.get(STOP_WATCHDOG_MS + 500L, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            markStopped();
+        } catch (Throwable t) {
+            LOGGER.warn("e4all: timed out waiting for relay stop; forcing stopped", t);
+            markStopped();
+        }
     }
 
     private void markStopped() {
         if (state != State.STOPPED) {
             state = State.STOPPED;
-            E4allClient.LOGGER.info("e4all: relay session stopped");
+            LOGGER.info("e4all: relay session stopped");
         }
+        stopFuture.complete(null);
     }
 
     // a stuck native close must not leave the session in STOPPING forever
     private void scheduleStopWatchdog() {
-        Thread watchdog = new Thread(() -> {
-            try {
-                Thread.sleep(STOP_WATCHDOG_MS);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return;
-            }
+        CompletableFuture.delayedExecutor(STOP_WATCHDOG_MS, TimeUnit.MILLISECONDS).execute(() -> {
             if (state == State.STOPPING) {
-                E4allClient.LOGGER.warn("e4all: relay teardown stuck for {} ms, forcing stopped", STOP_WATCHDOG_MS);
+                LOGGER.warn("e4all: relay teardown stuck for {} ms, forcing stopped", STOP_WATCHDOG_MS);
                 markStopped();
             }
-        }, "e4all_minecraft-stop-watchdog");
-        watchdog.setDaemon(true);
-        watchdog.start();
+        });
     }
 
     private void cleanupChannels() {
@@ -928,15 +840,5 @@ public class QuiclimeSession {
             }
         }
         return all[0];
-    }
-
-    private static ByteBuf writeVarInt(ByteBuf buf, int value) {
-        while ((value & 0xffffff80) != 0) {
-            buf.writeByte(value & 0x7F | 0x80);
-            value >>>= 7;
-        }
-
-        buf.writeByte(value);
-        return buf;
     }
 }

@@ -2,15 +2,18 @@ package link.e4all.mixin;
 
 import org.spongepowered.asm.mixin.extensibility.IMixinConfigPlugin;
 import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
+import org.objectweb.asm.ClassReader;
+import org.objectweb.asm.ClassVisitor;
+import org.objectweb.asm.MethodVisitor;
+import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.tree.ClassNode;
+import java.io.InputStream;
 import java.util.List;
 import java.util.Set;
 
 public class E4allMixinPlugin implements IMixinConfigPlugin {
     private static final boolean HAS_SIGNATURES;
     private static final boolean HAS_COMMON_LISTENER_COOKIE;
-    private static final boolean HAS_CHAT_SESSION_UPDATE_PACKET;
-    private static final boolean HAS_CHAT_SENDER;
     private static final boolean HAS_MULTIPLAYER_OPTIONS_SCREEN;
     private static final boolean HAS_SHARE_TO_LAN_SCREEN;
     private static final boolean HAS_WORLD_OPTIONS_SCREEN;
@@ -19,6 +22,7 @@ public class E4allMixinPlugin implements IMixinConfigPlugin {
     // 1.21.2+ payload dispatch codec
     private static final boolean HAS_MODERN_PAYLOAD_CODEC_TARGETS;
     private static final boolean IS_FABRIC_RUNTIME = isFabricRuntime();
+    private static final boolean HAS_REGISTER_VANILLA_COMMANDS = hasRegisterVanillaCommands();
     private static final boolean HAS_LEGACY_GUI_MESSAGE_TAG;
     private static final boolean HAS_MODERN_GUI_MESSAGE_TAG;
     private static final int MC_GENERATION = detectMinecraftGeneration();
@@ -42,19 +46,6 @@ public class E4allMixinPlugin implements IMixinConfigPlugin {
         } catch (Throwable ignored) {
         }
         HAS_COMMON_LISTENER_COOKIE = hasCookie;
-
-        boolean hasChatSessionUpdate = false;
-        boolean hasChatSender = false;
-        try {
-            ClassLoader cl = E4allMixinPlugin.class.getClassLoader();
-            hasChatSessionUpdate =
-                    cl.getResource("net/minecraft/network/protocol/game/ServerboundChatSessionUpdatePacket.class") != null
-                    || cl.getResource("net/minecraft/class_7861.class") != null;
-            hasChatSender = cl.getResource("net/minecraft/network/chat/ChatSender.class") != null;
-        } catch (Throwable ignored) {
-        }
-        HAS_CHAT_SESSION_UPDATE_PACKET = hasChatSessionUpdate;
-        HAS_CHAT_SENDER = hasChatSender;
 
         ClassLoader cl = E4allMixinPlugin.class.getClassLoader();
         HAS_MULTIPLAYER_OPTIONS_SCREEN =
@@ -97,6 +88,28 @@ public class E4allMixinPlugin implements IMixinConfigPlugin {
         }
     }
 
+    private static boolean hasRegisterVanillaCommands() {
+        try (InputStream in = E4allMixinPlugin.class.getClassLoader()
+                .getResourceAsStream("net/minecraft/commands/Commands.class")) {
+            if (in == null) {
+                return false;
+            }
+            boolean[] found = new boolean[1];
+            new ClassReader(in).accept(new ClassVisitor(Opcodes.ASM9) {
+                @Override
+                public MethodVisitor visitMethod(int access, String name, String descriptor, String signature, String[] exceptions) {
+                    if ("registerVanillaCommands".equals(name)) {
+                        found[0] = true;
+                    }
+                    return null;
+                }
+            }, ClassReader.SKIP_CODE | ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+            return found[0];
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     private static int detectMinecraftGeneration() {
         try {
             Class<?> loaderClass = Class.forName("net.fabricmc.loader.api.FabricLoader");
@@ -129,28 +142,18 @@ public class E4allMixinPlugin implements IMixinConfigPlugin {
 
     @Override
     public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
+        if (mixinClassName.endsWith("CommandsModernMixin")) {
+            return IS_FABRIC_RUNTIME && HAS_REGISTER_VANILLA_COMMANDS;
+        }
+        if (mixinClassName.endsWith("CommandsLegacyMixin")) {
+            return IS_FABRIC_RUNTIME && !HAS_REGISTER_VANILLA_COMMANDS;
+        }
+
         if (mixinClassName.endsWith("PlayerListCookieMixin")) {
             return HAS_COMMON_LISTENER_COOKIE;
         }
         if (mixinClassName.endsWith("PlayerListLegacyMixin")) {
             return !HAS_COMMON_LISTENER_COOKIE;
-        }
-
-        if (mixinClassName.contains(".ncr.")) {
-            if (mixinClassName.endsWith("MixinServerboundChatSessionUpdatePacket")) {
-                if (MC_GENERATION < 0) {
-                    return HAS_CHAT_SESSION_UPDATE_PACKET;
-                }
-                return HAS_CHAT_SESSION_UPDATE_PACKET && MC_GENERATION >= 21;
-            }
-            if (mixinClassName.endsWith("MixinPlayerListLegacy")
-                    || mixinClassName.endsWith("MixinServerGamePacketListenerImpl")) {
-                return HAS_SIGNATURES && HAS_CHAT_SENDER;
-            }
-            if (mixinClassName.endsWith("MixinPlayerList")) {
-                return HAS_SIGNATURES && !HAS_CHAT_SENDER;
-            }
-            return HAS_SIGNATURES;
         }
 
         if (mixinClassName.endsWith("ChatComponentTaggedMixin")) {

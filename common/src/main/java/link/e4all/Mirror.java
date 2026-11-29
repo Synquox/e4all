@@ -1,11 +1,16 @@
 package link.e4all;
 
+import com.mojang.authlib.GameProfile;
+import com.mojang.brigadier.arguments.ArgumentType;
+import com.mojang.brigadier.builder.ArgumentBuilder;
+import com.mojang.brigadier.builder.LiteralArgumentBuilder;
+import com.mojang.brigadier.exceptions.CommandSyntaxException;
+import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
 import net.minecraft.commands.CommandSourceStack;
-import net.minecraft.network.chat.ClickEvent;
-import net.minecraft.network.chat.Component;
-import net.minecraft.network.chat.HoverEvent;
-import net.minecraft.network.chat.Style;
+import net.minecraft.commands.arguments.EntityArgument;
+import net.minecraft.network.Connection;
+import net.minecraft.network.chat.*;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.players.PlayerList;
@@ -14,509 +19,584 @@ import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
+import java.net.URI;
+import java.util.Collections;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
 import java.util.UUID;
-import java.util.function.Supplier;
+import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
 
-public class Mirror {
-    private static final String[] LITERAL_CLASS_NAMES = {
-            "net.minecraft.text.LiteralText", // yarn
-            "net.minecraft.network.chat.TextComponent",
-            "net.minecraft.class_2585",
-            "net.minecraft.src.C_5025_"
-    };
-    private static final String[] LITERAL_METHOD_NAMES = {
-            "literal",
-            "method_43470",
-            "m_237113_"
-    };
-    private static final String[] TRANSLATABLE_CLASS_NAMES = {
-            "net.minecraft.text.TranslatableText", // yarn
-            "net.minecraft.network.chat.TranslatableComponent",
-            "net.minecraft.class_2588",
-            "net.minecraft.src.C_5026_"
-    };
-    private static final String[] TRANSLATABLE_METHOD_NAMES = {
-            "translatable",
-            "method_43469",
-            "m_237110_"
-    };
-    private static final String[] SUCCESS_METHOD_NAMES = {
-            "sendFeedback", // yarn
-            "sendSuccess",
-            "method_9226",
-            "m_288197_",
-            "m_81354_"
-    };
-    private static final String[] FAILURE_METHOD_NAMES = {
-            "sendError", // yarn
-            "sendFailure",
-            "method_9213",
-            "m_81352_"
-    };
-    private static final String[] WITH_STYLE_METHOD_NAMES = {
-            "styled", // yarn
-            "withStyle",
-            "method_27694",
-            "m_130944_",
-            "m_130938_"
-    };
-    private static final String[] APPEND_METHOD_NAMES = {
-            "append",
-            "method_10852",
-            "m_7220_"
-    };
-    private static final String[] RUNCOMMAND_CLASS_NAMES = {
-            "net.minecraft.text.ClickEvent$RunCommand", // yarn
-            "net.minecraft.network.chat.ClickEvent$RunCommand",
-            "net.minecraft.class_2558$class_10609"
-    };
-    private static final String[] COPYTOCLIPBOARD_CLASS_NAMES = {
-            "net.minecraft.text.ClickEvent$CopyToClipboard", // yarn
-            "net.minecraft.network.chat.ClickEvent$CopyToClipboard",
-            "net.minecraft.class_2558$class_10606"
-    };
+public final class Mirror {
+    private static final Class<?> PERMISSION_PROVIDER_CHECK_CLASS;
+    private static final Predicate<?> ALWAYS_PASS_PERMISSION_CHECK;
 
-    private static final String[] OPENURL_CLASS_NAMES = {
-            "net.minecraft.text.ClickEvent$OpenUrl", // yarn
-            "net.minecraft.network.chat.ClickEvent$OpenUrl",
-            "net.minecraft.class_2558$class_10605"
-    };
-
-    private static final String[] SHOWTEXT_CLASS_NAMES = {
-            "net.minecraft.text.HoverEvent$ShowText", // yarn
-            "net.minecraft.network.chat.HoverEvent$ShowText",
-            "net.minecraft.class_2568$class_10613"
-    };
-    private static final String[] NAME_AND_ID_METHOD_NAMES = {
-            "nameAndId",
-            "method_72498",
-            "getPlayerConfigEntry",
-            "method_73606"
-    };
-    private static final String[] IS_SINGLEPLAYER_OWNER_METHOD_NAMES = {
-            "isSingleplayerOwner",
-            "method_19466",
-            "m_7779_",
-            "method_73608",
-            "isOwner"
-    };
-    private static final String[] PLAYER_IS_SINGLEPLAYER_OWNER_METHOD_NAMES = {
-            "isSingleplayerOwner",
-            "method_52402",
-            "m_52402_",
-            "isOwner"
-    };
-    // no intermediary names here: "method_3823" resolves to initServer() on 1.21.x and
-    // invoking it re-inits the world mid-login
-    private static final String[] GET_SINGLEPLAYER_NAME_METHOD_NAMES = {
-            "getSingleplayerName",
-            "getSinglePlayerName",
-            "m_129792_",
-            "getHostProfile",
-            "getSingleplayerProfile"
-    };
-    private static final String[] SET_USING_WHITELIST_METHOD_NAMES = {
-            "setUsingWhiteList",
-            "m_6628_",
-            "method_14557",
-            "setWhitelistEnabled",
-            "setUsingWhitelist",
-            "method_73589",
-    };
-    private static final String[] HAS_PERMISSION_METHOD_NAMES = {
-            "hasPermission",
-            "hasPermissionLevel",
-            "method_9259",
-            "m_6761_"
-    };
-
-    public static ClickEvent runCommand(String command) {
-        for (String className : RUNCOMMAND_CLASS_NAMES) {
+    static {
+        Class<?> ppc = null;
+        Predicate<?> alwaysPass = null;
+        for (String name : new String[]{
+                "net.minecraft.server.permissions.PermissionProviderCheck",
+                "net.minecraft.class_12095"
+        }) {
             try {
-                Class<?> clazz = Class.forName(className);
-                Constructor<?> constructor = clazz.getConstructor(String.class);
-                return (ClickEvent) constructor.newInstance(command);
+                ppc = Class.forName(name);
+                break;
             } catch (Throwable ignored) {}
         }
-        try {
-            Class<?> actionClass = Class.forName("net.minecraft.network.chat.ClickEvent$Action");
-            Field field = actionClass.getField("RUN_COMMAND");
-            Object action = field.get(null);
-            Constructor<?> constructor = ClickEvent.class.getConstructor(actionClass, String.class);
-            return (ClickEvent) constructor.newInstance(action, command);
-        } catch (Throwable ignored) {}
-        return null;
-    }
-
-    public static ClickEvent copyToClipboard(String text) {
-        for (String className : COPYTOCLIPBOARD_CLASS_NAMES) {
+        if (ppc != null) {
             try {
-                Class<?> clazz = Class.forName(className);
-                Constructor<?> constructor = clazz.getConstructor(String.class);
-                return (ClickEvent) constructor.newInstance(text);
-            } catch (Throwable ignored) {}
-        }
-        try {
-            Class<?> actionClass = Class.forName("net.minecraft.network.chat.ClickEvent$Action");
-            Field field = actionClass.getField("COPY_TO_CLIPBOARD");
-            Object action = field.get(null);
-            Constructor<?> constructor = ClickEvent.class.getConstructor(actionClass, String.class);
-            return (ClickEvent) constructor.newInstance(action, text);
-        } catch (Throwable ignored) {}
-        return null;
-    }
-
-    public static ClickEvent openUrlEvent(String url) {
-        for (String className : OPENURL_CLASS_NAMES) {
-            try {
-                Class<?> clazz = Class.forName(className);
-                try {
-                    Constructor<?> constructor = clazz.getConstructor(java.net.URI.class);
-                    return (ClickEvent) constructor.newInstance(new java.net.URI(url));
-                } catch (NoSuchMethodException ignored) {}
-                try {
-                    Constructor<?> constructor = clazz.getConstructor(String.class);
-                    return (ClickEvent) constructor.newInstance(url);
-                } catch (NoSuchMethodException ignored) {}
-            } catch (Throwable ignored) {}
-        }
-        try {
-            Class<?> actionClass = Class.forName("net.minecraft.network.chat.ClickEvent$Action");
-            Field field = actionClass.getField("OPEN_URL");
-            Object action = field.get(null);
-            Constructor<?> constructor = ClickEvent.class.getConstructor(actionClass, String.class);
-            return (ClickEvent) constructor.newInstance(action, url);
-        } catch (Throwable ignored) {}
-        return null;
-    }
-
-    public static HoverEvent showText(Component text) {
-        for (String className : SHOWTEXT_CLASS_NAMES) {
-            try {
-                Class<?> clazz = Class.forName(className);
-                Constructor<?> constructor = clazz.getConstructor(Component.class);
-                return (HoverEvent) constructor.newInstance(text);
-            } catch (Throwable ignored) {}
-        }
-        try {
-            Class<?> actionClass = Class.forName("net.minecraft.network.chat.HoverEvent$Action");
-            Field field = actionClass.getField("SHOW_TEXT");
-            Object action = field.get(null);
-            Constructor<?> constructor = HoverEvent.class.getConstructor(actionClass, Component.class);
-            return (HoverEvent) constructor.newInstance(action, text);
-        } catch (Throwable ignored) {}
-        return null;
-    }
-
-    public static Component withStyle(Component component, UnaryOperator<Style> operator) {
-        if (component == null) return null;
-        if (component instanceof net.minecraft.network.chat.MutableComponent mc) {
-            try {
-                return mc.withStyle(operator);
-            } catch (Throwable ignored) {}
-        }
-        Class<?> clazz = component.getClass();
-        for (String methodName : WITH_STYLE_METHOD_NAMES) {
-            try {
-                Method method = clazz.getMethod(methodName, UnaryOperator.class);
-                return (Component) method.invoke(component, operator);
-            } catch (Throwable ignored) {}
-        }
-        for (Method m : clazz.getMethods()) {
-            if (m.getParameterCount() == 1 && m.getParameterTypes()[0].isAssignableFrom(UnaryOperator.class) && Component.class.isAssignableFrom(m.getReturnType())) {
-                try {
-                    m.setAccessible(true);
-                    return (Component) m.invoke(component, operator);
-                } catch (Throwable ignored) {}
-            }
-        }
-        try {
-            Style current = component.getStyle();
-            Style updated = operator.apply(current);
-            for (String methodName : WITH_STYLE_METHOD_NAMES) {
-                try {
-                    Method method = clazz.getMethod(methodName, Style.class);
-                    return (Component) method.invoke(component, updated);
-                } catch (Throwable ignored) {}
-            }
-            for (Method m : clazz.getMethods()) {
-                if (m.getParameterCount() == 1 && m.getParameterTypes()[0] == Style.class && Component.class.isAssignableFrom(m.getReturnType())) {
-                    try {
-                        m.setAccessible(true);
-                        return (Component) m.invoke(component, updated);
-                    } catch (Throwable ignored) {}
+                Object val = ppc.getField("ALWAYS_PASS").get(null);
+                if (val instanceof Predicate<?> pred) {
+                    alwaysPass = pred;
                 }
+            } catch (Throwable ignored) {}
+        }
+        PERMISSION_PROVIDER_CHECK_CLASS = ppc;
+        ALWAYS_PASS_PERMISSION_CHECK = alwaysPass;
+    }
+
+    private static volatile OwnerPermissionBridge ownerPermissionBridge;
+    private static volatile boolean ownerPermissionBridgeFailed;
+
+    private Mirror() {}
+
+
+    public static Component literal(String text) {
+        if (text == null) text = "";
+        try {
+            return Component.literal(text);
+        } catch (NoSuchMethodError | Exception e) {
+            try {
+                Class<?> tc = Class.forName("net.minecraft.network.chat.TextComponent");
+                return (Component) tc.getConstructor(String.class).newInstance(text);
+            } catch (Throwable t) {
+                return Component.nullToEmpty(text);
             }
-        } catch (Throwable ignored) {}
-        E4allClient.LOGGER.warn("Could not locate any way to style this Component, returning fallback: {}", component);
-        return component;
+        }
+    }
+
+    public static Component translatable(String text, Object... args) {
+        if (text == null) text = "";
+        try {
+            return Component.translatable(text, args);
+        } catch (NoSuchMethodError | Exception e) {
+            try {
+                Class<?> tc = Class.forName("net.minecraft.network.chat.TranslatableComponent");
+                return (Component) tc.getConstructor(String.class, Object[].class).newInstance(text, args);
+            } catch (Throwable t) {
+                return literal(text);
+            }
+        }
     }
 
     public static Component append(Component component, Component other) {
         if (component == null) return other;
         if (other == null) return component;
-        if (component instanceof net.minecraft.network.chat.MutableComponent mc) {
-            try {
-                return mc.append(other);
-            } catch (Throwable ignored) {}
-        }
-        Class<?> clazz = component.getClass();
-        for (String methodName : APPEND_METHOD_NAMES) {
-            try {
-                Method method = clazz.getMethod(methodName, Component.class);
-                return (Component) method.invoke(component, other);
-            } catch (Throwable ignored) {}
-        }
-        for (Method m : clazz.getMethods()) {
-            if (m.getParameterCount() == 1 && Component.class.isAssignableFrom(m.getParameterTypes()[0]) && Component.class.isAssignableFrom(m.getReturnType())) {
-                try {
-                    m.setAccessible(true);
-                    return (Component) m.invoke(component, other);
-                } catch (Throwable ignored) {}
-            }
-        }
-        E4allClient.LOGGER.warn("Could not locate any way to append Component, returning fallback: {} + {}", component, other);
-        return component;
+        if (component instanceof MutableComponent mc) return mc.append(other);
+        return component.copy().append(other);
     }
 
-    public static Component literal(String text) {
-        try {
-            return Component.literal(text);
-        } catch (Throwable ignored) {}
-        // Try 1.18-and-older-style TextComponent initialization first
-        for (String className : LITERAL_CLASS_NAMES) {
-            try {
-                Class<?> clazz = Class.forName(className);
-                Constructor<?> constructor = clazz.getConstructor(String.class);
-                return (Component) constructor.newInstance(text);
-            } catch (Throwable ignored) {}
-        }
-        Class<Component> clazz = Component.class;
-        for (String methodName : LITERAL_METHOD_NAMES) {
-            try {
-                Method method = clazz.getMethod(methodName, String.class);
-                return (Component) method.invoke(null, text);
-            } catch (Throwable ignored) {}
-        }
-        for (Method m : clazz.getMethods()) {
-            if (java.lang.reflect.Modifier.isStatic(m.getModifiers()) && m.getParameterCount() == 1 && m.getParameterTypes()[0] == String.class && Component.class.isAssignableFrom(m.getReturnType())) {
-                try {
-                    return (Component) m.invoke(null, text);
-                } catch (Throwable ignored) {}
-            }
-        }
-        throw new RuntimeException("Could not locate any way to make a literal Component!");
+    public static List<Component> getSiblings(Component component) {
+        return component == null ? Collections.emptyList() : component.getSiblings();
     }
 
-    public static Component translatable(String text, Object... args) {
+    public static String getString(Component component) {
+        return component == null ? "" : component.getString();
+    }
+
+
+    public static ClickEvent runCommand(String command) {
+        if (command == null) return null;
         try {
-            return Component.translatable(text, args);
+            return new ClickEvent(ClickEvent.Action.RUN_COMMAND, command);
+        } catch (Throwable t) {
+            return createModernClickEvent("RunCommand", command);
+        }
+    }
+
+    public static ClickEvent copyToClipboard(String text) {
+        if (text == null) return null;
+        try {
+            return new ClickEvent(ClickEvent.Action.COPY_TO_CLIPBOARD, text);
+        } catch (Throwable t) {
+            return createModernClickEvent("CopyToClipboard", text);
+        }
+    }
+
+    public static ClickEvent openUrlEvent(String url) {
+        if (url == null) return null;
+        try {
+            return new ClickEvent(ClickEvent.Action.OPEN_URL, url);
+        } catch (Throwable t) {
+            return createModernClickEvent("OpenUrl", url);
+        }
+    }
+
+    private static ClickEvent createModernClickEvent(String name, String value) {
+        try {
+            for (Class<?> nested : ClickEvent.class.getDeclaredClasses()) {
+                if (nested.getSimpleName().equalsIgnoreCase(name)) {
+                    try {
+                        return (ClickEvent) nested.getConstructor(String.class).newInstance(value);
+                    } catch (NoSuchMethodException ignored) {}
+                    try {
+                        return (ClickEvent) nested.getConstructor(URI.class).newInstance(URI.create(value));
+                    } catch (NoSuchMethodException ignored) {}
+                }
+            }
         } catch (Throwable ignored) {}
-        // Try 1.18-and-older-style TranslatableComponent initialization first
-        for (String className : TRANSLATABLE_CLASS_NAMES) {
+        return null;
+    }
+
+    public static HoverEvent showText(Component text) {
+        if (text == null) return null;
+        try {
+            return new HoverEvent(HoverEvent.Action.SHOW_TEXT, text);
+        } catch (Throwable t) {
             try {
-                Class<?> clazz = Class.forName(className);
-                Constructor<?> constructor = clazz.getConstructor(String.class, Object[].class);
-                return (Component) constructor.newInstance(text, args);
+                for (Class<?> nested : HoverEvent.class.getDeclaredClasses()) {
+                    if (nested.getSimpleName().equalsIgnoreCase("ShowText")) {
+                        return (HoverEvent) nested.getConstructor(Component.class).newInstance(text);
+                    }
+                }
             } catch (Throwable ignored) {}
+            return null;
         }
-        Class<Component> clazz = Component.class;
-        for (String methodName : TRANSLATABLE_METHOD_NAMES) {
+    }
+
+    public static Component style(Component component, ChatFormatting color, Boolean underlined, ClickEvent click, HoverEvent hover) {
+        if (component == null) return null;
+        try {
+            Style s = Style.EMPTY;
+            if (color != null) s = s.withColor(color);
+            if (underlined != null) s = s.withUnderlined(underlined);
+            if (click != null) s = s.withClickEvent(click);
+            if (hover != null) s = s.withHoverEvent(hover);
+            Style finalStyle = s;
+            if (component instanceof MutableComponent mc) {
+                return mc.withStyle(style -> finalStyle.applyTo(style));
+            }
+            return component.copy().withStyle(style -> finalStyle.applyTo(style));
+        } catch (Throwable t) {
+            return component;
+        }
+    }
+
+
+    public static Component withStyle(Component component, UnaryOperator<Style> operator) {
+        if (component == null) return null;
+        if (component instanceof MutableComponent mc) return mc.withStyle(operator);
+        return component.copy().withStyle(operator);
+    }
+
+
+    public static ArgumentType<?> playerArgument() {
+        try {
+            // Widen to Object first so javac emits checkcast ArgumentType (EntityArgument no longer implements ArgumentType in 26.4+).
+            Object arg = EntityArgument.player();
+            return (ArgumentType<?>) arg;
+        } catch (NoSuchMethodError e) {
             try {
-                Method method = clazz.getMethod(methodName, String.class, Object[].class);
-                return (Component) method.invoke(null, text, args);
-            } catch (Throwable ignored) {}
-        }
-        for (Method m : clazz.getMethods()) {
-            if (java.lang.reflect.Modifier.isStatic(m.getModifiers()) && m.getParameterCount() == 2 && m.getParameterTypes()[0] == String.class && m.getParameterTypes()[1] == Object[].class && Component.class.isAssignableFrom(m.getReturnType())) {
-                try {
-                    return (Component) m.invoke(null, text, args);
-                } catch (Throwable ignored) {}
+                Method m = EntityArgument.class.getMethod("player");
+                return (ArgumentType<?>) m.invoke(null);
+            } catch (Throwable t) {
+                throw new RuntimeException("Failed to resolve EntityArgument.player()", t);
             }
         }
-        return literal(text);
+    }
+
+    @SuppressWarnings("unchecked")
+    public static Predicate<CommandSourceStack> commandRequirement(Predicate<CommandSourceStack> fallback) {
+        if (ALWAYS_PASS_PERMISSION_CHECK != null) {
+            return (Predicate<CommandSourceStack>) ALWAYS_PASS_PERMISSION_CHECK;
+        }
+        return fallback;
+    }
+
+    // wrap dedicated-server check so the singleplayer host can use restored commands too
+    @SuppressWarnings("unchecked")
+    public static ArgumentBuilder<CommandSourceStack, LiteralArgumentBuilder<CommandSourceStack>> requiresOwnerOr(
+            LiteralArgumentBuilder<CommandSourceStack> instance,
+            Predicate<CommandSourceStack> predicate) {
+        if (isPermissionProviderCheck(predicate)) {
+            OwnerPermissionBridge bridge = getOwnerPermissionBridge(predicate.getClass());
+            if (bridge != null) {
+                try {
+                    Predicate<CommandSourceStack> wrapped = (Predicate<CommandSourceStack>) bridge.wrapProviderCheck(predicate);
+                    if (wrapped != null) {
+                        return instance.requires(wrapped);
+                    }
+                } catch (Throwable t) {
+                    E4allClient.LOGGER.warn("e4all: failed to wrap PermissionProviderCheck for owner command access", t);
+                }
+            }
+            return instance.requires(predicate);
+        }
+        return instance.requires(src -> {
+            try {
+                if (isSingleplayerOwner(src.getServer(), src.getPlayerOrException())) {
+                    return true;
+                }
+            } catch (CommandSyntaxException ignored) {}
+            return predicate.test(src);
+        });
+    }
+
+    public static Object wrapOwnerPermissionSet(ServerPlayer player, Object originalPermSet) {
+        if (originalPermSet == null || player == null) {
+            return originalPermSet;
+        }
+        try {
+            if (!Config.INSTANCE.restoreDedicatedCommands.value()) {
+                return originalPermSet;
+            }
+        } catch (Throwable ignored) {}
+
+        MinecraftServer server = getServer(player);
+        if (!isSingleplayerOwner(server, player)) {
+            return originalPermSet;
+        }
+        OwnerPermissionBridge bridge = getOwnerPermissionBridge(null);
+        if (bridge == null) {
+            return originalPermSet;
+        }
+        return bridge.wrapPermissionSet(originalPermSet);
+    }
+
+    private static boolean isPermissionProviderCheck(Predicate<?> predicate) {
+        if (predicate == null) return false;
+        if (PERMISSION_PROVIDER_CHECK_CLASS != null && PERMISSION_PROVIDER_CHECK_CLASS.isInstance(predicate)) {
+            return true;
+        }
+        String name = predicate.getClass().getName();
+        return "net.minecraft.server.permissions.PermissionProviderCheck".equals(name)
+                || "net.minecraft.class_12095".equals(name);
+    }
+
+    private static OwnerPermissionBridge getOwnerPermissionBridge(Class<?> ppcHint) {
+        OwnerPermissionBridge existing = ownerPermissionBridge;
+        if (existing != null) return existing;
+        if (ownerPermissionBridgeFailed) return null;
+        synchronized (Mirror.class) {
+            if (ownerPermissionBridge != null) return ownerPermissionBridge;
+            if (ownerPermissionBridgeFailed) return null;
+            Class<?> ppcClass = ppcHint != null ? ppcHint : PERMISSION_PROVIDER_CHECK_CLASS;
+            if (ppcClass == null) {
+                return null;
+            }
+            try {
+                ownerPermissionBridge = OwnerPermissionBridge.create(ppcClass);
+                return ownerPermissionBridge;
+            } catch (Throwable t) {
+                ownerPermissionBridgeFailed = true;
+                E4allClient.LOGGER.warn("e4all: failed to initialize owner permission bridge for {}", ppcClass.getName(), t);
+                return null;
+            }
+        }
+    }
+
+    private static final class OwnerPermissionBridge {
+        private final Field checkField;
+        private final Constructor<?> ppcConstructor;
+        private final Class<?> permCheckClass;
+        private final Method checkMethod;
+        private final Class<?> permSetClass;
+        private final Method hasPermissionMethod;
+        private final Object ownerPermissionMarker;
+
+        private OwnerPermissionBridge(
+                Field checkField,
+                Constructor<?> ppcConstructor,
+                Class<?> permCheckClass,
+                Method checkMethod,
+                Class<?> permSetClass,
+                Method hasPermissionMethod,
+                Object ownerPermissionMarker) {
+            this.checkField = checkField;
+            this.ppcConstructor = ppcConstructor;
+            this.permCheckClass = permCheckClass;
+            this.checkMethod = checkMethod;
+            this.permSetClass = permSetClass;
+            this.hasPermissionMethod = hasPermissionMethod;
+            this.ownerPermissionMarker = ownerPermissionMarker;
+        }
+
+        static OwnerPermissionBridge create(Class<?> ppcClass) throws Exception {
+            Field checkField = null;
+            for (Field f : ppcClass.getDeclaredFields()) {
+                if (!java.lang.reflect.Modifier.isStatic(f.getModifiers())) {
+                    checkField = f;
+                    break;
+                }
+            }
+            if (checkField == null) {
+                throw new IllegalStateException("No PermissionCheck field on " + ppcClass.getName());
+            }
+            checkField.setAccessible(true);
+            Class<?> permCheckClass = checkField.getType();
+            Method checkMethod = findSingleArgBooleanMethod(permCheckClass);
+            if (checkMethod == null) {
+                throw new IllegalStateException("No check(PermissionSet) method on " + permCheckClass.getName());
+            }
+            Class<?> permSetClass = checkMethod.getParameterTypes()[0];
+            Method hasPermissionMethod = findSingleArgBooleanMethod(permSetClass);
+            if (hasPermissionMethod == null) {
+                throw new IllegalStateException("No hasPermission(Permission) method on " + permSetClass.getName());
+            }
+            Class<?> permissionClass = hasPermissionMethod.getParameterTypes()[0];
+            Constructor<?> ppcConstructor = ppcClass.getConstructor(permCheckClass);
+            Object marker = Proxy.newProxyInstance(
+                    permissionClass.getClassLoader(),
+                    new Class<?>[]{permissionClass},
+                    (proxy, method, args) -> {
+                        if (method.getDeclaringClass() == Object.class) {
+                            return handleObjectMethod(proxy, method, args, "e4all:owner_restored_command");
+                        }
+                        return null;
+                    });
+            return new OwnerPermissionBridge(
+                    checkField,
+                    ppcConstructor,
+                    permCheckClass,
+                    checkMethod,
+                    permSetClass,
+                    hasPermissionMethod,
+                    marker);
+        }
+
+        private static Method findSingleArgBooleanMethod(Class<?> iface) {
+            for (Method m : iface.getMethods()) {
+                if (m.getDeclaringClass() != Object.class
+                        && m.getParameterCount() == 1
+                        && m.getReturnType() == boolean.class) {
+                    return m;
+                }
+            }
+            return null;
+        }
+
+        Object wrapProviderCheck(Object originalProvider) throws Exception {
+            Object originalCheck = checkField.get(originalProvider);
+            if (originalCheck == null) {
+                return null;
+            }
+            Object wrappedCheck = Proxy.newProxyInstance(
+                    permCheckClass.getClassLoader(),
+                    new Class<?>[]{permCheckClass},
+                    (proxy, method, args) -> {
+                        if (method.equals(checkMethod) && args != null && args.length == 1) {
+                            Object permSet = args[0];
+                            if (permSet != null && grantsOwnerMarker(permSet)) {
+                                return true;
+                            }
+                            return invokeUnwrapped(checkMethod, originalCheck, args);
+                        }
+                        if (method.getDeclaringClass() == Object.class) {
+                            return handleObjectMethod(proxy, method, args, "e4all:owner_or(" + originalCheck + ")");
+                        }
+                        return invokeUnwrapped(method, originalCheck, args);
+                    });
+            return ppcConstructor.newInstance(wrappedCheck);
+        }
+
+        Object wrapPermissionSet(Object originalPermSet) {
+            if (originalPermSet == null || !permSetClass.isInstance(originalPermSet)) {
+                return originalPermSet;
+            }
+            if (grantsOwnerMarker(originalPermSet)) {
+                return originalPermSet;
+            }
+            Class<?>[] interfaces = collectPermissionSetInterfaces(originalPermSet.getClass());
+            if (interfaces.length == 0) {
+                interfaces = new Class<?>[]{permSetClass};
+            }
+            ClassLoader cl = permSetClass.getClassLoader();
+            if (cl == null) {
+                cl = originalPermSet.getClass().getClassLoader();
+            }
+            return Proxy.newProxyInstance(cl, interfaces, (proxy, method, args) -> {
+                if (isSameMethod(method, hasPermissionMethod) && args != null && args.length == 1) {
+                    if (args[0] == ownerPermissionMarker) {
+                        return true;
+                    }
+                    return invokeUnwrapped(method, originalPermSet, args);
+                }
+                if (method.getParameterCount() == 1
+                        && permSetClass.isAssignableFrom(method.getReturnType())
+                        && method.getParameterTypes()[0] == permSetClass) {
+                    Object merged = invokeUnwrapped(method, originalPermSet, args);
+                    return wrapPermissionSet(merged);
+                }
+                if (method.getDeclaringClass() == Object.class && "equals".equals(method.getName())
+                        && args != null && args.length == 1 && args[0] == proxy) {
+                    return true;
+                }
+                return invokeUnwrapped(method, originalPermSet, args);
+            });
+        }
+
+        private boolean grantsOwnerMarker(Object permSet) {
+            try {
+                return Boolean.TRUE.equals(hasPermissionMethod.invoke(permSet, ownerPermissionMarker));
+            } catch (Throwable ignored) {
+                return false;
+            }
+        }
+
+        private Class<?>[] collectPermissionSetInterfaces(Class<?> type) {
+            Set<Class<?>> collected = new LinkedHashSet<>();
+            for (Class<?> cur = type; cur != null; cur = cur.getSuperclass()) {
+                collectInterfaces(cur, collected);
+            }
+            collected.add(permSetClass);
+            return collected.toArray(new Class<?>[0]);
+        }
+
+        private void collectInterfaces(Class<?> type, Set<Class<?>> out) {
+            for (Class<?> iface : type.getInterfaces()) {
+                if (permSetClass.isAssignableFrom(iface) && out.add(iface)) {
+                    collectInterfaces(iface, out);
+                }
+            }
+        }
+
+        private static boolean isSameMethod(Method a, Method b) {
+            if (a.equals(b)) return true;
+            return a.getName().equals(b.getName())
+                    && a.getReturnType() == b.getReturnType()
+                    && java.util.Arrays.equals(a.getParameterTypes(), b.getParameterTypes());
+        }
+
+        private static Object invokeUnwrapped(Method method, Object target, Object[] args) throws Throwable {
+            try {
+                return method.invoke(target, args);
+            } catch (InvocationTargetException e) {
+                throw e.getCause() != null ? e.getCause() : e;
+            }
+        }
+
+        private static Object handleObjectMethod(Object proxy, Method method, Object[] args, String text) {
+            return switch (method.getName()) {
+                case "equals" -> args != null && args.length == 1 && proxy == args[0];
+                case "hashCode" -> System.identityHashCode(proxy);
+                case "toString" -> text;
+                default -> null;
+            };
+        }
     }
 
     public static void sendSuccessToSource(CommandSourceStack source, Component message) {
-        sendGenericMessageToSource(source, message, SUCCESS_METHOD_NAMES);
-    }
-
-    public static void sendFailureToSource(CommandSourceStack source, Component message) {
-        sendGenericMessageToSource(source, message, FAILURE_METHOD_NAMES);
-    }
-
-    public static boolean hasPermission(CommandSourceStack source, int level) {
-        if (source == null) return false;
-        Class<?> clazz = source.getClass();
-        for (String name : HAS_PERMISSION_METHOD_NAMES) {
-            try {
-                Method m = clazz.getMethod(name, int.class);
-                return (boolean) m.invoke(source, level);
-            } catch (Throwable ignored) {}
-        }
-        for (Method m : clazz.getMethods()) {
-            if (m.getParameterCount() == 1 && m.getParameterTypes()[0] == int.class && m.getReturnType() == boolean.class) {
-                try {
-                    return (boolean) m.invoke(source, level);
-                } catch (Throwable ignored) {}
-            }
-        }
-        return false;
-    }
-
-    private static void sendGenericMessageToSource(CommandSourceStack source, Component message, String[] methodNames) {
+        if (source == null || message == null) return;
         try {
             source.sendSuccess(() -> message, false);
+            return;
+        } catch (NoSuchMethodError | Exception ignored) {}
+        try {
+            Method m = source.getClass().getMethod("sendSuccess", Component.class, boolean.class);
+            m.invoke(source, message, false);
             return;
         } catch (Throwable ignored) {}
         try {
             source.sendSystemMessage(message);
-            return;
         } catch (Throwable ignored) {}
-        Class<CommandSourceStack> clazz = CommandSourceStack.class;
-        for (String methodName : methodNames) {
-            try {
-                Method method = clazz.getMethod(methodName, Component.class, boolean.class);
-                method.invoke(source, message, true);
-                return;
-            } catch (NoSuchMethodException | IllegalAccessException | InvocationTargetException ignored) {}
-            try {
-                Method method = clazz.getMethod(methodName, Supplier.class, boolean.class);
-                method.invoke(source, (Supplier<Component>) () -> message, true);
-                return;
-            } catch (NoSuchMethodException | IllegalAccessException | InvocationTargetException ignored) {}
-            try {
-                Method method = clazz.getMethod(methodName, Component.class);
-                method.invoke(source, message);
-                return;
-            } catch (NoSuchMethodException | IllegalAccessException | InvocationTargetException ignored) {}
-        }
-        for (Method m : clazz.getMethods()) {
-            if (m.getParameterCount() == 2 && Supplier.class.isAssignableFrom(m.getParameterTypes()[0]) && m.getParameterTypes()[1] == boolean.class) {
-                try {
-                    m.invoke(source, (Supplier<Component>) () -> message, true);
-                    return;
-                } catch (Throwable ignored) {}
-            }
-            if (m.getParameterCount() == 2 && Component.class.isAssignableFrom(m.getParameterTypes()[0]) && m.getParameterTypes()[1] == boolean.class) {
-                try {
-                    m.invoke(source, message, true);
-                    return;
-                } catch (Throwable ignored) {}
-            }
-        }
-        E4allClient.LOGGER.warn("Could not send message to command source via any known method mapping: {}", message);
     }
 
-    private static boolean isSafeNoArgGetter(Method m) {
-        if (m == null || m.getParameterCount() != 0) return false;
-        String n = m.getName();
-        if (n.startsWith("init") || n.startsWith("load") || n.startsWith("start")
-                || n.startsWith("stop") || n.startsWith("shutdown") || n.startsWith("reload")
-                || n.startsWith("create") || n.startsWith("save") || n.startsWith("run")
-                || n.startsWith("tick") || n.startsWith("set") || n.startsWith("close")) return false;
-        Class<?> r = m.getReturnType();
-        return r == String.class
-                || r == com.mojang.authlib.GameProfile.class
-                || r == UUID.class;
+    public static void sendFailureToSource(CommandSourceStack source, Component message) {
+        if (source == null || message == null) return;
+        try {
+            source.sendFailure(message);
+        } catch (Throwable t) {
+            try { source.sendSystemMessage(message); } catch (Throwable ignored) {}
+        }
+    }
+
+    public static boolean hasPermission(CommandSourceStack source, int level) {
+        if (source == null) return false;
+        try {
+            return source.hasPermission(level);
+        } catch (NoSuchMethodError | Exception e) {
+            try {
+                Method m = source.getClass().getMethod("hasPermissionLevel", int.class);
+                return (boolean) m.invoke(source, level);
+            } catch (Throwable ignored) {}
+            try {
+                Object perms = source.getClass().getMethod("permissions").invoke(source);
+                if (perms != null) {
+                    Class<?> levelSetCls = Class.forName("net.minecraft.server.permissions.LevelBasedPermissionSet");
+                    if (levelSetCls.isInstance(perms)) {
+                        Object permLevel = levelSetCls.getMethod("level").invoke(perms);
+                        int id = (int) permLevel.getClass().getMethod("id").invoke(permLevel);
+                        return id >= level;
+                    }
+                    Class<?> permSetCls = Class.forName("net.minecraft.server.permissions.PermissionSet");
+                    Object allPerms = permSetCls.getField("ALL_PERMISSIONS").get(null);
+                    if (perms == allPerms) {
+                        return true;
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
+        return false;
+    }
+
+
+    private static boolean isRemotePlayerConnection(ServerPlayer player) {
+        if (player == null) return false;
+        try {
+            Connection conn = E4allClient.resolveConnection(player);
+            if (conn != null) {
+                java.net.SocketAddress addr = conn.getRemoteAddress();
+                if (addr != null && !(addr instanceof io.netty.channel.local.LocalAddress)) {
+                    return true;
+                }
+            }
+        } catch (Throwable ignored) {}
+        return false;
     }
 
     public static boolean isSingleplayerOwner(MinecraftServer server, ServerPlayer player) {
-        if (server == null || player == null) return false;
-        for (String name : PLAYER_IS_SINGLEPLAYER_OWNER_METHOD_NAMES) {
-            try {
-                Method m = player.getClass().getMethod(name);
-                if (m.getParameterCount() == 0 && m.getReturnType() == boolean.class) {
-                    return (boolean) m.invoke(player);
-                }
-            } catch (Throwable ignored) {}
-        }
-        Object profile = null;
+        if (server == null || player == null || server.isDedicatedServer()) return false;
+        if (isRemotePlayerConnection(player)) return false;
         try {
-            profile = player.getGameProfile();
+            Method m = player.getClass().getMethod("isSingleplayerOwner");
+            if (m.getParameterCount() == 0 && m.getReturnType() == boolean.class) {
+                return (boolean) m.invoke(player);
+            }
         } catch (Throwable ignored) {}
-        Object nameAndId = null;
-        for (String methodName : NAME_AND_ID_METHOD_NAMES) {
-            try {
-                Method method = player.getClass().getMethod(methodName);
-                Object candidate = method.invoke(player);
-                if (candidate instanceof com.mojang.authlib.GameProfile) {
-                    profile = candidate;
-                } else if (candidate != null) {
-                    nameAndId = candidate;
-                }
-                break;
-            } catch (Throwable ignored) {}
-        }
-        Class<?>[] serverClasses = new Class<?>[]{server.getClass(), MinecraftServer.class};
-        for (Class<?> sc : serverClasses) {
-            for (Method m : sc.getMethods()) {
-                if (m.getParameterCount() != 1 || m.getReturnType() != boolean.class) continue;
-                boolean nameMatch = false;
-                for (String name : IS_SINGLEPLAYER_OWNER_METHOD_NAMES) {
-                    if (m.getName().equals(name)) {
-                        nameMatch = true;
-                        break;
-                    }
-                }
-                if (!nameMatch) continue;
-                Class<?> paramType = m.getParameterTypes()[0];
-                if (nameAndId != null && paramType.isInstance(nameAndId)) {
-                    try { return (boolean) m.invoke(server, nameAndId); } catch (Throwable ignored) {}
-                }
-                if (profile != null && paramType.isInstance(profile)) {
-                    try { return (boolean) m.invoke(server, profile); } catch (Throwable ignored) {}
-                }
-                if (paramType.isInstance(player)) {
-                    try { return (boolean) m.invoke(server, player); } catch (Throwable ignored) {}
-                }
-                if (profile instanceof com.mojang.authlib.GameProfile gp) {
-                    Object adapted = adaptProfile(gp, paramType);
-                    if (adapted != null) {
-                        try { return (boolean) m.invoke(server, adapted); } catch (Throwable ignored) {}
-                    }
-                }
-            }
-        }
-        for (Class<?> sc : serverClasses) {
-            for (String name : GET_SINGLEPLAYER_NAME_METHOD_NAMES) {
-                try {
-                    Method m = sc.getMethod(name);
-                    if (isSafeNoArgGetter(m)) {
-                        Object res = m.invoke(server);
-                        if (res instanceof String sName && !sName.isEmpty()) {
-                            String pName = null;
-                            try { pName = player.getScoreboardName(); } catch (Throwable ignored) {}
-                            if (pName == null) pName = getProfileName(profile);
-                            if (pName != null && pName.equalsIgnoreCase(sName)) return true;
-                        }
-                        if (res instanceof com.mojang.authlib.GameProfile gp) {
-                            UUID resId = getProfileId(gp);
-                            UUID profId = getProfileId(profile);
-                            if (resId != null && resId.equals(profId)) return true;
-                        }
-                        if (res instanceof java.util.UUID uuid) {
-                            if (player.getUUID() != null && player.getUUID().equals(uuid)) return true;
-                        }
-                    }
-                } catch (Throwable ignored) {}
-            }
-        }
         try {
-            if (!server.isDedicatedServer()) {
-                Method isSingle = null;
-                try { isSingle = server.getClass().getMethod("isSingleplayer"); } catch (Throwable ignored) {}
-                if (isSingle == null) {
-                    try { isSingle = server.getClass().getMethod("method_3816"); } catch (Throwable ignored) {}
-                }
-                if (isSingle != null && (boolean) isSingle.invoke(server)) {
-                    return true;
-                }
-                if (server.getPlayerList() != null && server.getPlayerList().getPlayerCount() == 1) {
-                    return true;
-                }
+            GameProfile profile = player.getGameProfile();
+            if (profile != null && server.isSingleplayerOwner(profile)) return true;
+        } catch (Throwable ignored) {}
+        return isSingleplayerOwnerObj(server, player);
+    }
+
+    public static boolean isSingleplayerOwnerObj(MinecraftServer server, Object maybeProfile) {
+        if (server == null || maybeProfile == null || server.isDedicatedServer()) return false;
+        if (maybeProfile instanceof ServerPlayer sp && isRemotePlayerConnection(sp)) {
+            return false;
+        }
+        UUID targetId = getProfileId(maybeProfile);
+        String targetName = getProfileName(maybeProfile);
+
+        try {
+            Minecraft mc = (Minecraft) getMinecraft();
+            if (mc != null && mc.getUser() != null) {
+                if (targetId != null && targetId.equals(mc.getUser().getProfileId())) return true;
+                if (targetName != null && targetName.equalsIgnoreCase(mc.getUser().getName())) return true;
             }
+        } catch (Throwable ignored) {}
+        try {
+            if (maybeProfile instanceof GameProfile gp && server.isSingleplayerOwner(gp)) return true;
+        } catch (Throwable ignored) {}
+        try {
+            Method m = server.getClass().getMethod("getSingleplayerName");
+            Object res = m.invoke(server);
+            if (res instanceof String s && !s.isEmpty() && targetName != null && targetName.equalsIgnoreCase(s)) return true;
+        } catch (Throwable ignored) {}
+        try {
+            if (!server.isDedicatedServer() && server.getPlayerList() != null && server.getPlayerList().getPlayerCount() <= 1) return true;
         } catch (Throwable ignored) {}
         return false;
     }
@@ -524,318 +604,189 @@ public class Mirror {
     public static UUID getProfileId(Object profile) {
         if (profile == null) return null;
         if (profile instanceof UUID uuid) return uuid;
-        for (String mName : new String[]{"getId", "id", "getUUID", "uuid"}) {
-            try {
-                Method m = profile.getClass().getMethod(mName);
-                Object res = m.invoke(profile);
-                if (res instanceof UUID u) return u;
-            } catch (Throwable ignored) {}
-        }
-        Class<?> c = profile.getClass();
-        while (c != null && c != Object.class) {
-            for (String fName : new String[]{"id", "uuid", "f_237305_", "field_47545"}) {
-                try {
-                    Field f = c.getDeclaredField(fName);
-                    f.setAccessible(true);
-                    Object res = f.get(profile);
-                    if (res instanceof UUID u) return u;
-                } catch (Throwable ignored) {}
-            }
-            c = c.getSuperclass();
-        }
+        if (profile instanceof GameProfile gp) return gp.getId();
+        if (profile instanceof ServerPlayer sp) return sp.getUUID();
+        try {
+            Method m = profile.getClass().getMethod("getId");
+            Object res = m.invoke(profile);
+            if (res instanceof UUID u) return u;
+        } catch (Throwable ignored) {}
         return null;
     }
 
     public static String getProfileName(Object profile) {
         if (profile == null) return null;
         if (profile instanceof String s) return s;
-        for (String mName : new String[]{"getName", "name", "getUsername"}) {
-            try {
-                Method m = profile.getClass().getMethod(mName);
-                Object res = m.invoke(profile);
-                if (res instanceof String s) return s;
-            } catch (Throwable ignored) {}
-        }
-        Class<?> c = profile.getClass();
-        while (c != null && c != Object.class) {
-            for (String fName : new String[]{"name", "username", "f_237304_", "field_47544"}) {
-                try {
-                    Field f = c.getDeclaredField(fName);
-                    f.setAccessible(true);
-                    Object res = f.get(profile);
-                    if (res instanceof String s) return s;
-                } catch (Throwable ignored) {}
-            }
-            c = c.getSuperclass();
-        }
+        if (profile instanceof GameProfile gp) return gp.getName();
+        if (profile instanceof ServerPlayer sp) return sp.getScoreboardName();
+        try {
+            Method m = profile.getClass().getMethod("getName");
+            Object res = m.invoke(profile);
+            if (res instanceof String s) return s;
+        } catch (Throwable ignored) {}
         return null;
     }
 
     public static MinecraftServer getServer(ServerPlayer player) {
         if (player == null) return null;
-        try {
-            Method m = player.getClass().getMethod("getServer");
-            return (MinecraftServer) m.invoke(player);
-        } catch (Throwable ignored) {}
-        try {
-            return player.level().getServer();
-        } catch (Throwable ignored) {}
+        try { return player.getServer(); } catch (Throwable ignored) {}
+        try { return player.level().getServer(); } catch (Throwable ignored) {}
         return null;
     }
 
-
-    public static boolean isSingleplayerOwnerObj(MinecraftServer server, Object maybeProfile) {
-        if (server == null || maybeProfile == null) return false;
-        UUID targetId = getProfileId(maybeProfile);
-        String targetName = getProfileName(maybeProfile);
-
-        try {
-            Minecraft client = Minecraft.getInstance();
-            if (client != null) {
-                if (client.getUser() != null) {
-                    try {
-                        UUID clientUuid = client.getUser().getProfileId();
-                        if (clientUuid != null && clientUuid.equals(targetId)) return true;
-                    } catch (Throwable ignored) {}
-                    try {
-                        String clientName = client.getUser().getName();
-                        if (clientName != null && clientName.equalsIgnoreCase(targetName)) return true;
-                    } catch (Throwable ignored) {}
-                    try {
-                        Method m = client.getUser().getClass().getMethod("getGameProfile");
-                        Object clientProfile = m.invoke(client.getUser());
-                        if (clientProfile != null) {
-                            UUID cId = getProfileId(clientProfile);
-                            if (targetId != null && targetId.equals(cId)) return true;
-                            String cName = getProfileName(clientProfile);
-                            if (targetName != null && targetName.equalsIgnoreCase(cName)) return true;
-                        }
-                    } catch (Throwable ignored) {}
-                }
-                if (client.player != null) {
-                    if (targetId != null && targetId.equals(client.player.getUUID())) return true;
-                    if (targetName != null && targetName.equalsIgnoreCase(client.player.getScoreboardName())) return true;
-                }
-            }
-        } catch (Throwable ignored) {}
-
-        Class<?>[] serverClasses = new Class<?>[]{server.getClass(), MinecraftServer.class};
-        for (Class<?> sc : serverClasses) {
-            for (Method m : sc.getMethods()) {
-                if (m.getParameterCount() != 1 || m.getReturnType() != boolean.class) continue;
-                String mn = m.getName();
-                boolean nameMatch = false;
-                for (String name : IS_SINGLEPLAYER_OWNER_METHOD_NAMES) {
-                    if (mn.equals(name)) {
-                        nameMatch = true;
-                        break;
-                    }
-                }
-                if (!nameMatch && !mn.toLowerCase().contains("owner")) continue;
-
-                Class<?> paramType = m.getParameterTypes()[0];
-                if (paramType.isInstance(maybeProfile)) {
-                    try {
-                        if ((boolean) m.invoke(server, maybeProfile)) return true;
-                    } catch (Throwable ignored) {}
-                }
-                if (maybeProfile instanceof com.mojang.authlib.GameProfile gp) {
-                    Object adapted = adaptProfile(gp, paramType);
-                    if (adapted != null) {
-                        try {
-                            if ((boolean) m.invoke(server, adapted)) return true;
-                        } catch (Throwable ignored) {}
-                    }
-                }
-            }
-        }
-
-        for (Class<?> sc : serverClasses) {
-            for (String name : GET_SINGLEPLAYER_NAME_METHOD_NAMES) {
-                try {
-                    Method m = sc.getMethod(name);
-                    if (isSafeNoArgGetter(m)) {
-                        Object res = m.invoke(server);
-                        if (res instanceof String sName && !sName.isEmpty()) {
-                            if (targetName != null && targetName.equalsIgnoreCase(sName)) return true;
-                        }
-                        if (res instanceof com.mojang.authlib.GameProfile gp) {
-                            UUID resId = getProfileId(gp);
-                            if (resId != null && resId.equals(targetId)) return true;
-                            String resName = getProfileName(gp);
-                            if (resName != null && resName.equalsIgnoreCase(targetName)) return true;
-                        }
-                        if (res != null) {
-                            UUID resId = getProfileId(res);
-                            if (resId != null && resId.equals(targetId)) return true;
-                            String resName = getProfileName(res);
-                            if (resName != null && resName.equalsIgnoreCase(targetName)) return true;
-                        }
-                    }
-                } catch (Throwable ignored) {}
-            }
-        }
-
-        try {
-            if (!server.isDedicatedServer()) {
-                if (server.getPlayerList() != null && server.getPlayerList().getPlayerCount() <= 1) {
-                    return true;
-                }
-            }
-        } catch (Throwable ignored) {}
-
-        return false;
+    public static MinecraftServer getServer(CommandSourceStack source) {
+        return source == null ? null : source.getServer();
     }
 
-    private static Object adaptProfile(com.mojang.authlib.GameProfile profile, Class<?> targetType) {
-        if (targetType.isInstance(profile)) return profile;
-        for (Method m : com.mojang.authlib.GameProfile.class.getMethods()) {
-            if (m.getParameterCount() == 0 && targetType.isAssignableFrom(m.getReturnType())) {
-                try {
-                    return m.invoke(profile);
-                } catch (Throwable ignored) {}
-            }
-        }
-        try {
-            java.lang.reflect.Constructor<?> ctor = targetType.getConstructor(java.util.UUID.class, String.class);
-            return ctor.newInstance(getProfileId(profile), getProfileName(profile));
-        } catch (Throwable ignored) {}
-        try {
-            java.lang.reflect.Constructor<?> ctor = targetType.getConstructor(com.mojang.authlib.GameProfile.class);
-            return ctor.newInstance(profile);
-        } catch (Throwable ignored) {}
+    public static ServerPlayer getPlayer(CommandSourceStack source) {
+        if (source == null) return null;
+        try { return source.getPlayerOrException(); } catch (Throwable ignored) {}
+        try { return source.getPlayer(); } catch (Throwable ignored) {}
         return null;
     }
+
 
     public static void setUsingWhitelist(MinecraftServer server, PlayerList playerList, boolean enabled) {
-        Class<MinecraftServer> clazz = MinecraftServer.class;
-        Class<PlayerList> clazz2 = PlayerList.class;
-        for (String methodName : SET_USING_WHITELIST_METHOD_NAMES) {
-            try {
-                Method method = clazz.getMethod(methodName, boolean.class);
-                method.invoke(server, enabled);
-                return;
-            } catch (NoSuchMethodException | IllegalAccessException | InvocationTargetException ignored) {}
-            try {
-                Method method = clazz2.getMethod(methodName, boolean.class);
-                method.invoke(playerList, enabled);
-                return;
-            } catch (NoSuchMethodException | IllegalAccessException | InvocationTargetException ignored) {}
+        if (playerList != null) {
+            try { playerList.setUsingWhiteList(enabled); return; } catch (Throwable ignored) {}
         }
-        throw new RuntimeException("Could not locate any way to call setUsingWhitelist!");
+        if (server != null && server.getPlayerList() != null) {
+            try { server.getPlayerList().setUsingWhiteList(enabled); return; } catch (Throwable ignored) {}
+        }
+        if (server != null) {
+            for (String methodName : new String[]{"setUsingWhitelist", "method_73589", "m_417823_"}) {
+                try {
+                    Method m = server.getClass().getMethod(methodName, boolean.class);
+                    m.invoke(server, enabled);
+                    return;
+                } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+
+    public static Object getMinecraft() {
+        try { return Minecraft.getInstance(); } catch (Throwable t) { return null; }
+    }
+
+    public static void executeOnClient(Runnable task) {
+        if (task == null) return;
+        Minecraft mc = (Minecraft) getMinecraft();
+        if (mc != null) mc.execute(task);
+        else task.run();
+    }
+
+    public static Connection getClientConnection() {
+        try {
+            Minecraft mc = (Minecraft) getMinecraft();
+            if (mc != null && mc.getConnection() != null) return mc.getConnection().getConnection();
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    public static boolean isInWorld() {
+        try {
+            Minecraft mc = (Minecraft) getMinecraft();
+            return mc != null && mc.player != null;
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     public static void addMessage(Component message) {
-        Minecraft.getInstance().execute(() -> {
+        if (message == null) return;
+        executeOnClient(() -> {
             try {
-                if (Minecraft.getInstance().player != null) {
+                Minecraft mc = (Minecraft) getMinecraft();
+                if (mc == null) return;
+                if (tryAddToGuiChat(mc.gui, message)) return;
+                if (mc.player != null) {
                     try {
-                        Minecraft.getInstance().player.displayClientMessage(message, false);
+                        mc.player.displayClientMessage(message, false);
                         return;
                     } catch (Throwable ignored) {}
                     try {
-                        Method sendSys = Minecraft.getInstance().player.getClass().getMethod("sendSystemMessage", Component.class);
-                        sendSys.invoke(Minecraft.getInstance().player, message);
+                        mc.player.sendSystemMessage(message);
                         return;
                     } catch (Throwable ignored) {}
-                }
-                try {
-                    if (Minecraft.getInstance().gui != null && Minecraft.getInstance().gui.getChat() != null) {
-                        Minecraft.getInstance().gui.getChat().addMessage(message);
-                        return;
-                    }
-                } catch (Throwable ignored) {}
-
-                Object chat = null;
-                Object gui = Minecraft.getInstance().gui;
-                if (gui != null) {
-                    for (String mName : new String[]{"getChat", "m_93088_", "method_1743"}) {
+                    for (String mName : new String[]{"displayClientMessage", "sendSystemMessage"}) {
                         try {
-                            chat = gui.getClass().getMethod(mName).invoke(gui);
-                            if (chat != null) break;
-                        } catch (Throwable ignored) {}
-                    }
-                    if (chat == null) {
-                        for (String fName : new String[]{"chat", "f_93005_", "field_2014", "hud"}) {
-                            try {
-                                Field f = gui.getClass().getDeclaredField(fName);
-                                f.setAccessible(true);
-                                Object obj = f.get(gui);
-                                if (obj != null) {
-                                    if (obj.getClass().getName().contains("Chat")) {
-                                        chat = obj;
-                                        break;
-                                    } else {
-                                        for (String mName : new String[]{"getChat", "m_93088_", "method_1743"}) {
-                                            try {
-                                                chat = obj.getClass().getMethod(mName).invoke(obj);
-                                                if (chat != null) break;
-                                            } catch (Throwable ignored) {}
-                                        }
-                                    }
-                                }
-                            } catch (Throwable ignored) {}
-                        }
-                    }
-                }
-                if (chat != null) {
-                    for (String mName : new String[]{"addMessage", "addClientSystemMessage", "m_93055_", "m_240403_", "method_1812"}) {
-                        try {
-                            Method m = chat.getClass().getMethod(mName, Component.class);
-                            m.invoke(chat, message);
+                            Method m = mc.player.getClass().getMethod(mName, Component.class);
+                            m.invoke(mc.player, message);
                             return;
                         } catch (Throwable ignored) {}
                     }
-                    for (Method m : chat.getClass().getMethods()) {
-                        if (m.getParameterCount() == 1 && Component.class.isAssignableFrom(m.getParameterTypes()[0])) {
-                            try {
-                                m.invoke(chat, message);
-                                return;
-                            } catch (Throwable ignored) {}
-                        }
-                    }
                 }
-                E4allClient.LOGGER.warn("Could not dispatch message to client chat: {}", message.getString());
+                E4allClient.LOGGER.warn("Could not dispatch message to client chat: {}", getString(message));
             } catch (Throwable t) {
                 E4allClient.LOGGER.error("Failed to add message to client chat!", t);
             }
         });
     }
 
-    public static Object createButton(int x, int y, int w, int h, Component text, Object onPress) {
+    static boolean tryAddToGuiChat(Object gui, Component message) {
+        if (gui == null) return false;
         try {
-            for (Method m : net.minecraft.client.gui.components.Button.class.getMethods()) {
-                if (java.lang.reflect.Modifier.isStatic(m.getModifiers()) && m.getParameterCount() == 2
-                        && Component.class.isAssignableFrom(m.getParameterTypes()[0])) {
-                    Object builder = m.invoke(null, text, onPress);
-                    if (builder != null) {
-                        for (Method bm : builder.getClass().getMethods()) {
-                            if (bm.getParameterCount() == 4 && bm.getParameterTypes()[0] == int.class) {
-                                builder = bm.invoke(builder, x, y, w, h);
-                                break;
-                            }
-                        }
-                        for (Method bm : builder.getClass().getMethods()) {
-                            if (bm.getParameterCount() == 0 && net.minecraft.client.gui.components.Button.class.isAssignableFrom(bm.getReturnType())) {
-                                return bm.invoke(builder);
-                            }
-                        }
-                    }
+            if (gui instanceof net.minecraft.client.gui.Gui mcGui) {
+                var chat = mcGui.getChat();
+                if (chat != null) {
+                    chat.addMessage(message);
+                    return true;
                 }
             }
         } catch (Throwable ignored) {}
 
-        for (Constructor<?> ctor : net.minecraft.client.gui.components.Button.class.getDeclaredConstructors()) {
-            Class<?>[] p = ctor.getParameterTypes();
-            if (p.length == 6 && p[0] == int.class && Component.class.isAssignableFrom(p[4])) {
+        Object chat = findChatComponent(gui);
+        if (chat == null) return false;
+        for (String mName : new String[]{"addMessage", "addClientSystemMessage", "addServerSystemMessage", "m_93055_", "m_240403_", "method_1812"}) {
+            try {
+                Method m = chat.getClass().getMethod(mName, Component.class);
+                m.invoke(chat, message);
+                return true;
+            } catch (Throwable ignored) {}
+        }
+        for (Method m : chat.getClass().getMethods()) {
+            if (m.getParameterCount() == 1 && Component.class.isAssignableFrom(m.getParameterTypes()[0])) {
                 try {
-                    ctor.setAccessible(true);
-                    return ctor.newInstance(x, y, w, h, text, onPress);
+                    m.invoke(chat, message);
+                    return true;
                 } catch (Throwable ignored) {}
             }
         }
+        return false;
+    }
+
+    private static Object findChatComponent(Object gui) {
+        for (String mName : new String[]{"getChat", "m_93088_", "method_1743"}) {
+            try {
+                Object chat = gui.getClass().getMethod(mName).invoke(gui);
+                if (chat != null) return chat;
+            } catch (Throwable ignored) {}
+        }
+        for (String fName : new String[]{"chat", "f_93005_", "field_2014", "hud"}) {
+            try {
+                Field f = gui.getClass().getDeclaredField(fName);
+                f.setAccessible(true);
+                Object obj = f.get(gui);
+                if (obj == null) continue;
+                if (obj.getClass().getSimpleName().contains("Chat")) return obj;
+                for (String mName : new String[]{"getChat", "m_93088_", "method_1743"}) {
+                    try {
+                        Object chat = obj.getClass().getMethod(mName).invoke(obj);
+                        if (chat != null) return chat;
+                    } catch (Throwable ignored) {}
+                }
+                for (Method m : obj.getClass().getMethods()) {
+                    if (m.getParameterCount() == 0 && m.getReturnType().getSimpleName().contains("ChatComponent")) {
+                        try {
+                            Object chat = m.invoke(obj);
+                            if (chat != null) return chat;
+                        } catch (Throwable ignored) {}
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
         return null;
     }
+
 }
-
-

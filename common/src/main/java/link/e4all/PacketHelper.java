@@ -58,10 +58,66 @@ public final class PacketHelper {
             "net.minecraft.class_9006"
     };
 
+    private static final Object CLASS_CACHE_LOCK = new Object();
+    private static volatile Class<?> cachedClientboundPacketClass;
+    private static volatile Class<?> cachedServerboundPacketClass;
+    private static volatile Class<?> cachedPayloadInterface;
+    private static volatile Class<?> cachedTypeClass;
+    private static volatile Class<?> cachedDiscardedPayloadClass;
+    private static volatile boolean clientboundResolved;
+    private static volatile boolean serverboundResolved;
+    private static volatile boolean payloadInterfaceResolved;
+    private static volatile boolean typeClassResolved;
+    private static volatile boolean discardedResolved;
+
     private PacketHelper() {}
 
     private static Class<?> findClass(String[] candidateNames) {
         return ResourceLocReflector.findClass(candidateNames);
+    }
+
+    private static Class<?> getClientboundPacketClass() {
+        if (clientboundResolved) return cachedClientboundPacketClass;
+        synchronized (CLASS_CACHE_LOCK) {
+            if (!clientboundResolved) {
+                cachedClientboundPacketClass = findClass(CLIENTBOUND_PACKET_CLASS_NAMES);
+                clientboundResolved = true;
+            }
+            return cachedClientboundPacketClass;
+        }
+    }
+
+    private static Class<?> getServerboundPacketClass() {
+        if (serverboundResolved) return cachedServerboundPacketClass;
+        synchronized (CLASS_CACHE_LOCK) {
+            if (!serverboundResolved) {
+                cachedServerboundPacketClass = findClass(SERVERBOUND_PACKET_CLASS_NAMES);
+                serverboundResolved = true;
+            }
+            return cachedServerboundPacketClass;
+        }
+    }
+
+    private static Class<?> getPayloadInterface() {
+        if (payloadInterfaceResolved) return cachedPayloadInterface;
+        synchronized (CLASS_CACHE_LOCK) {
+            if (!payloadInterfaceResolved) {
+                cachedPayloadInterface = findClass(PAYLOAD_INTERFACE_NAMES);
+                payloadInterfaceResolved = true;
+            }
+            return cachedPayloadInterface;
+        }
+    }
+
+    private static Class<?> getDiscardedPayloadClass() {
+        if (discardedResolved) return cachedDiscardedPayloadClass;
+        synchronized (CLASS_CACHE_LOCK) {
+            if (!discardedResolved) {
+                cachedDiscardedPayloadClass = findClass(DISCARDED_PAYLOAD_CLASS_NAMES);
+                discardedResolved = true;
+            }
+            return cachedDiscardedPayloadClass;
+        }
     }
 
     // version detection across mojmap/intermediary/srg
@@ -130,24 +186,34 @@ public final class PacketHelper {
             Object registered = VoiceControlPayload.getRegisteredType();
             if (registered != null) return registered;
         }
-        Class<?> payloadClass = findClass(PAYLOAD_INTERFACE_NAMES);
+        Class<?> payloadClass = getPayloadInterface();
         if (payloadClass == null) return null;
-        Class<?> typeClass = findClass(TYPE_CLASS_NAMES);
-        if (typeClass == null) {
-            for (Class<?> inner : payloadClass.getDeclaredClasses()) {
-                String simpleName = inner.getSimpleName();
-                if ("Type".equals(simpleName) || "Id".equals(simpleName) || "class_9154".equals(simpleName)) {
-                    typeClass = inner;
-                    break;
-                }
-                for (Constructor<?> c : inner.getDeclaredConstructors()) {
-                    Class<?>[] p = c.getParameterTypes();
-                    if (p.length == 1 && isResourceLoc(p[0])) {
-                        typeClass = inner;
-                        break;
+        Class<?> typeClass = cachedTypeClass;
+        if (!typeClassResolved) {
+            synchronized (CLASS_CACHE_LOCK) {
+                if (!typeClassResolved) {
+                    Class<?> found = findClass(TYPE_CLASS_NAMES);
+                    if (found == null) {
+                        for (Class<?> inner : payloadClass.getDeclaredClasses()) {
+                            String simpleName = inner.getSimpleName();
+                            if ("Type".equals(simpleName) || "Id".equals(simpleName) || "class_9154".equals(simpleName)) {
+                                found = inner;
+                                break;
+                            }
+                            for (Constructor<?> c : inner.getDeclaredConstructors()) {
+                                Class<?>[] p = c.getParameterTypes();
+                                if (p.length == 1 && isResourceLoc(p[0])) {
+                                    found = inner;
+                                    break;
+                                }
+                            }
+                            if (found != null) break;
+                        }
                     }
+                    cachedTypeClass = found;
+                    typeClassResolved = true;
                 }
-                if (typeClass != null) break;
+                typeClass = cachedTypeClass;
             }
         }
         if (typeClass != null) {
@@ -196,76 +262,40 @@ public final class PacketHelper {
         }
     }
 
-    // send(Packet) has a different srg name per version, so match it by signature
     public static boolean sendPacket(Object connection, Packet<?> pkt) {
         if (connection == null || pkt == null) return false;
-        // attach legacy sniffer if needed before sending voice payloads
         try {
             link.e4all.voice.LegacyPayloadBridge.installFromConnectionLike(connection);
         } catch (Throwable ignored) {}
-        Throwable lastCause = null;
-        for (Method m : connection.getClass().getMethods()) {
-            if (m.getReturnType() != void.class) continue;
-            Class<?>[] p = m.getParameterTypes();
-            if (p.length != 1 || p[0] == Object.class) continue;
-            if (!p[0].isAssignableFrom(pkt.getClass())) continue;
-            try {
-                m.setAccessible(true);
-                m.invoke(connection, pkt);
-                return true;
-            } catch (java.lang.reflect.InvocationTargetException ite) {
-                lastCause = ite.getCause() != null ? ite.getCause() : ite;
-                break;
-            } catch (Throwable ignored) {
-            }
+        if (connection instanceof Connection c) {
+            c.send(pkt);
+            return true;
         }
-        if (lastCause != null) {
-            LOGGER.warn("e4all: packet send via {} failed", connection.getClass().getName(), lastCause);
-        } else {
-            LOGGER.warn("e4all: no packet send method found on {}", connection.getClass().getName());
+        if (connection instanceof net.minecraft.server.network.ServerGamePacketListenerImpl s) {
+            s.send(pkt);
+            return true;
         }
-        return false;
-    }
-
-    // resolve the player's game connection, tolerating SRG/mapping differences
-    public static Object connectionOf(ServerPlayer player) {
-        if (player == null) return null;
         try {
-            return player.connection;
-        } catch (Throwable ignored) {
-        }
-        for (Class<?> c = player.getClass(); c != null && c != Object.class; c = c.getSuperclass()) {
-            for (Field f : c.getDeclaredFields()) {
-                try {
-                    f.setAccessible(true);
-                    Object value = f.get(player);
-                    if (value != null && hasPacketSendMethod(value.getClass())) return value;
-                } catch (Throwable ignored) {
+            for (Method m : connection.getClass().getMethods()) {
+                if (m.getReturnType() == void.class && m.getParameterCount() == 1
+                        && m.getParameterTypes()[0].isAssignableFrom(pkt.getClass())) {
+                    m.setAccessible(true);
+                    m.invoke(connection, pkt);
+                    return true;
                 }
             }
-        }
-        return null;
-    }
-
-    private static boolean hasPacketSendMethod(Class<?> cls) {
-        for (Method m : cls.getMethods()) {
-            if (m.getReturnType() != void.class) continue;
-            Class<?>[] p = m.getParameterTypes();
-            if (p.length != 1 || p[0] == Object.class) continue;
-            if (p[0].isInterface() && isPacketType(p[0])) return true;
+        } catch (Throwable t) {
+            LOGGER.warn("e4all: packet send via {} failed", connection.getClass().getName(), t);
         }
         return false;
     }
 
-    private static boolean isPacketType(Class<?> type) {
-        String n = type.getName();
-        return n.equals("net.minecraft.network.protocol.Packet")
-                || n.equals("net.minecraft.network.packet.Packet")
-                || n.equals("net.minecraft.class_2596");
+    public static Object connectionOf(ServerPlayer player) {
+        return player != null ? player.connection : null;
     }
 
     private static Object makeDiscardedPayload(Object channel, byte[] data) {
-        Class<?> cls = findClass(DISCARDED_PAYLOAD_CLASS_NAMES);
+        Class<?> cls = getDiscardedPayloadClass();
         if (cls == null) return null;
 
         byte[] payloadData = data != null ? data : new byte[0];
@@ -292,14 +322,13 @@ public final class PacketHelper {
 
     @SuppressWarnings("unchecked")
     private static Packet<?> makePacket(boolean clientbound, Object channel, byte[] data) {
-        String[] pktNames = clientbound ? CLIENTBOUND_PACKET_CLASS_NAMES : SERVERBOUND_PACKET_CLASS_NAMES;
-        Class<?> pktCls = findClass(pktNames);
+        Class<?> pktCls = clientbound ? getClientboundPacketClass() : getServerboundPacketClass();
         if (pktCls == null) {
             LOGGER.warn("e4all: could not resolve custom payload packet class");
             return null;
         }
 
-        Class<?> plaCls = findClass(PAYLOAD_INTERFACE_NAMES);
+        Class<?> plaCls = getPayloadInterface();
         byte[] payloadData = data != null ? data : new byte[0];
 
         // try proxy payload first
@@ -400,10 +429,12 @@ public final class PacketHelper {
         final Object   finalChannel = channel;
         final byte[]   finalData = data;
         final Class<?> resourceLocClass = ResourceLocReflector.classOrNull();
+        final java.util.concurrent.atomic.AtomicBoolean handled = new java.util.concurrent.atomic.AtomicBoolean(false);
 
         InvocationHandler handler = (proxy, method, args) -> {
             if (method.getDeclaringClass() == RawPayload.class) {
                 if (method.getName().equals("data")) return finalData;
+                if (method.getName().equals("tryMarkHandled")) return handled.compareAndSet(false, true);
                 return finalChannel;
             }
 
@@ -445,50 +476,21 @@ public final class PacketHelper {
                 handler);
     }
 
-    // id setter changes name between versions
     public static void writeIdAndBytes(FriendlyByteBuf buf, Object id, byte[] data) {
-        boolean written = false;
-        String[] candidateNames = {"writeIdentifier", "writeResourceLocation", "method_10798"};
-        for (String name : candidateNames) {
-            for (Method m : FriendlyByteBuf.class.getMethods()) {
-                if (m.getName().equals(name) && m.getParameterCount() == 1
-                        && m.getParameterTypes()[0] != Object.class
-                        && isResourceLoc(m.getParameterTypes()[0])) {
-                    try {
-                        m.invoke(buf, id);
-                        written = true;
-                        break;
-                    } catch (Throwable ignored) {}
-                }
-            }
-            if (written) break;
-        }
-
-        if (!written) {
-            for (Method m : FriendlyByteBuf.class.getMethods()) {
-                if (m.getParameterCount() != 1) continue;
-                Class<?> param = m.getParameterTypes()[0];
-                if (param == Object.class || !isResourceLoc(param)) continue;
-                if (!param.isInstance(id)) continue;
-                Class<?> ret = m.getReturnType();
-                if (ret != void.class && !ret.isAssignableFrom(FriendlyByteBuf.class)) continue;
+        if (id != null) {
+            boolean wrote = false;
+            for (String mName : new String[]{"writeIdentifier", "writeResourceLocation", "method_10812", "m_130085_"}) {
                 try {
+                    Method m = FriendlyByteBuf.class.getMethod(mName, id.getClass());
                     m.invoke(buf, id);
-                    written = true;
+                    wrote = true;
                     break;
                 } catch (Throwable ignored) {}
             }
-        }
-
-        if (!written && id != null) {
-            try {
+            if (!wrote) {
                 buf.writeUtf(id.toString());
-                written = true;
-            } catch (Throwable t) {
-                LOGGER.warn("e4all: failed to write payload ID {}", id, t);
             }
         }
-
         if (data != null && data.length > 0) {
             buf.writeBytes(data);
         }

@@ -7,6 +7,7 @@ import link.e4all.AndroidDetector;
 import link.e4all.AndroidNatives;
 import link.e4all.E4allClient;
 import link.e4all.QuiclimeSession;
+import link.e4all.natives.DesktopNatives;
 import link.e4mc.iroh.Endpoint;
 import link.e4mc.iroh.NativeException;
 
@@ -43,28 +44,53 @@ public class DialtoneAmbientSession {
             E4allClient.LOGGER.warn("e4all: Dialtone (iroh) unavailable on Android: no Bionic iroh native bundled.");
             throw new UnsupportedOperationException("Dialtone is not supported on Android without a Bionic iroh native");
         }
+        if (!AndroidDetector.isAndroid() && !DesktopNatives.isLoaded()) {
+            E4allClient.LOGGER.warn("e4all: Dialtone unavailable because the verified desktop native is not ready: {}", link.e4all.natives.NativeDownloader.lastError());
+            throw new UnsupportedOperationException("e4all desktop native is unavailable; run /e4all doctor for details");
+        }
         E4allClient.LOGGER.info("Starting DialtoneAmbientSession!");
         Endpoint createdEndpoint = new Endpoint(
                 new byte[][]{"e4mc-dialtone".getBytes(StandardCharsets.UTF_8)},
                 QuiclimeSession.getRelayMap());
-        Thread createdDispatcher = new Thread(() -> {
-            while (endpoint == createdEndpoint) {
-                try {
-                    Runnable polled = createdEndpoint.pollCallbackLoop();
-                    polled.run();
-                } catch (NativeException e) {
-                    E4allClient.LOGGER.error("poll exc, stopping", e);
-                    throw e;
-                } catch (Throwable e) {
-                    E4allClient.LOGGER.error("poll exc, continuing", e);
-                }
-            }
-        }, "Dialtone Session Dispatcher");
+        Thread createdDispatcher = new Thread(() -> runDispatcherLoop(createdEndpoint), "Dialtone Session Dispatcher");
         createdDispatcher.setDaemon(true);
         this.endpoint = createdEndpoint;
         this.dispatcher = createdDispatcher;
         createdDispatcher.start();
         return createdEndpoint;
+    }
+
+    void runDispatcherLoop(Endpoint createdEndpoint) {
+        try {
+            while (endpoint == createdEndpoint) {
+                try {
+                    Runnable polled = createdEndpoint.pollCallbackLoop();
+                    if (polled != null) {
+                        polled.run();
+                    }
+                } catch (NativeException e) {
+                    E4allClient.LOGGER.error("poll exc, stopping", e);
+                    break;
+                } catch (Throwable e) {
+                    E4allClient.LOGGER.error("poll exc, continuing", e);
+                }
+            }
+        } finally {
+            cleanupDeadDispatcher(createdEndpoint);
+        }
+    }
+
+    private synchronized void cleanupDeadDispatcher(Endpoint failedEndpoint) {
+        if (this.endpoint != failedEndpoint) {
+            return;
+        }
+        this.endpoint = null;
+        this.dispatcher = null;
+        try {
+            failedEndpoint.close();
+        } catch (Throwable t) {
+            E4allClient.LOGGER.debug("Error closing failed DialtoneAmbientSession endpoint", t);
+        }
     }
 
     public void start() throws Exception {

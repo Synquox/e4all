@@ -7,6 +7,7 @@ import link.e4all.AndroidDetector;
 import link.e4all.AndroidNatives;
 import link.e4all.E4allClient;
 import link.e4all.QuiclimeSession;
+import link.e4all.natives.DesktopNatives;
 import link.e4all.dialtone.DialtoneAddress;
 import link.e4mc.iroh.Endpoint;
 import link.e4mc.iroh.NativeException;
@@ -34,6 +35,9 @@ public final class VoiceEndpointStack {
         }
         if (AndroidDetector.isAndroid() && !AndroidNatives.hasIrohNative()) {
             throw new UnsupportedOperationException("Dialtone voice is not supported on Android without a Bionic iroh native");
+        }
+        if (!AndroidDetector.isAndroid() && !DesktopNatives.isLoaded()) {
+            throw new UnsupportedOperationException("e4all desktop native is unavailable; run /e4all doctor for details");
         }
         E4allClient.LOGGER.info("e4all voice: starting voice endpoint");
         String[] relayMap;

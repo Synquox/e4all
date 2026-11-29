@@ -28,13 +28,15 @@
     "e4all.mixins.json"
   ],
   "depends": {
-    "fabric-api": "*",
     "minecraft": ">=26.1-"
+  },
+  "suggests": {
+    "fabric-api": "*"
   },
   "custom": {
     "modmenu": {
       "links": {
-        "modmenu.discord": "https://discord.gg/McAy9u56NC"
+        "modmenu.discord": "https://discord.gg/mUYW9Rw2ae"
       }
     }
   },

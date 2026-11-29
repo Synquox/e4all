@@ -22,7 +22,8 @@ public class CustomPayloadDispatchCodecMixin {
             if (!(payload instanceof RawPayload raw)) return;
             PacketHelper.writeIdAndBytes(buf, raw.channel(), raw.data());
             ci.cancel();
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            link.e4all.E4allClient.LOGGER.warn("e4all: failed to encode raw custom payload", t);
         }
     }
 }

@@ -1,0 +1,8 @@
+tiny	2	0	intermediary	named
+c	net/minecraft/server/MinecraftServer	net/minecraft/server/MinecraftServer
+	m	()Ljava/lang/String;	method_2974	getServerOwner
+	m	()Lnet/minecraft/server/MinecraftServer;	method_2970	getServer
+	m	(Z)V	method_3022	setOnlineMode
+	m	()Z	method_2983	isDedicatedServer
+	m	()Z	method_2984	isServerInOnlineMode
+	m	()[Ljava/lang/String;	method_2045	getAllUsernames

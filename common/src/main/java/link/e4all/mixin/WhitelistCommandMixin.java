@@ -2,7 +2,6 @@ package link.e4all.mixin;
 
 import com.mojang.brigadier.builder.ArgumentBuilder;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
-import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import link.e4all.Mirror;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.server.commands.WhitelistCommand;
@@ -14,16 +13,9 @@ import java.util.function.Predicate;
 
 @Mixin(WhitelistCommand.class)
 public class WhitelistCommandMixin {
-    @Redirect(method = "register", at = @At(value = "INVOKE", target = "Lcom/mojang/brigadier/builder/LiteralArgumentBuilder;requires(Ljava/util/function/Predicate;)Lcom/mojang/brigadier/builder/ArgumentBuilder;"), require = 0)
+    @Redirect(method = {"register", "m_139209_"}, at = @At(value = "INVOKE", target = "Lcom/mojang/brigadier/builder/LiteralArgumentBuilder;requires(Ljava/util/function/Predicate;)Lcom/mojang/brigadier/builder/ArgumentBuilder;"), require = 0)
     private static ArgumentBuilder<CommandSourceStack, LiteralArgumentBuilder<CommandSourceStack>> allowOwner(LiteralArgumentBuilder<CommandSourceStack> instance, Predicate<CommandSourceStack> predicate) {
-        return instance.requires(src -> {
-            try {
-                if (Mirror.isSingleplayerOwner(src.getServer(), src.getPlayerOrException()))
-                    return true;
-            } catch (CommandSyntaxException ignored) {
-            }
-            return predicate.test(src);
-        });
+        return Mirror.requiresOwnerOr(instance, predicate);
     }
 }
 

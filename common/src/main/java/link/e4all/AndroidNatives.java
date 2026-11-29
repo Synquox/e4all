@@ -1,175 +1,110 @@
 package link.e4all;
 
-import java.io.InputStream;
-import java.nio.file.Files;
+import link.e4all.natives.AndroidNativeFamily;
+import link.e4all.natives.NativeDownloader;
+import link.e4all.natives.NativePlatform;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 
-// Android support for the native QUIC stack.
-// Pojav-style launchers run desktop OpenJDK so Netty's Dalvik check misses and loads glibc.
-// We unpack the bundled Bionic build and set link.e4mc.native_path.
+import java.nio.file.Path;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicBoolean;
+
 public final class AndroidNatives {
     private static final Logger LOGGER = LoggerFactory.getLogger(E4allClient.MOD_ID);
-
-    private static final String QUICHE_NATIVE = "/assets/e4all/natives/android-aarch64/libnetty_quiche.so";
-
-    private static volatile boolean prepared = false;
-    private static volatile boolean quicheNativeAvailable = false;
-    private static volatile boolean irohNativeAvailable = false;
+    private static final AtomicBoolean USER_NOTIFIED = new AtomicBoolean();
+    private static volatile boolean quicheNativeAvailable;
+    private static volatile boolean irohNativeAvailable;
+    private static volatile CompletableFuture<Boolean> preparation;
+    private static volatile String lastError = "none";
 
     private AndroidNatives() {}
 
-    // Called once from mod init before anything touches a native lib
     public static synchronized void prepare() {
-        if (prepared) {
+        if (!AndroidDetector.isAndroid() || preparation != null) return;
+        String abi = AndroidPlatform.abi();
+        if (!AndroidPlatform.isSupported(abi)) {
+            lastError = "unsupported Android ABI: " + abi;
+            LOGGER.warn("e4all: Android ABI {} is not present in the native release", abi);
+            notifyOnce(Mirror.translatable("text.e4all_minecraft.android.unsupportedAbi", abi));
+            preparation = CompletableFuture.completedFuture(false);
             return;
         }
-        prepared = true;
+        NativePlatform platform = platform();
+        preparation = NativeDownloader.prepareFiles(AndroidNativeFamily.INSTANCE, platform).thenApply(AndroidNatives::load)
+                .exceptionally(error -> {
+                    Throwable cause = error.getCause() == null ? error : error.getCause();
+                    lastError = cause.toString();
+                    quicheNativeAvailable = false;
+                    irohNativeAvailable = false;
+                    LOGGER.warn("e4all: Android native download or verification failed", cause);
+                    reportUnavailable();
+                    return false;
+                });
+    }
+
+    private static boolean load(Map<String, Path> files) {
         try {
-            if (!AndroidDetector.isAndroid()) {
-                return;
+            Path cxx = required(files, "libc++_shared.so");
+            Path shim = required(files, "libcxxpreload.so");
+            required(files, "libiroh_java.so");
+            Path quiche = required(files, "libnetty_quiche.so");
+
+            try { System.load(cxx.toAbsolutePath().toString()); }
+            catch (Throwable alreadyLoadedOrUnavailable) {
+                LOGGER.debug("e4all: libc++ runtime was already loaded or will be loaded by the shim", alreadyLoadedOrUnavailable);
+            }
+            System.load(shim.toAbsolutePath().toString());
+            if (!preloadCxx0(cxx.toAbsolutePath().toString())) {
+                throw new UnsatisfiedLinkError("Android libc++ runtime could not be made visible to dependent libraries");
             }
 
-            Path targetDir = pickWritableExecDir();
-            if (targetDir == null) {
-                LOGGER.error("e4all: Android detected but no writable directory found for native libraries; "
-                        + "QUIC tunnel will fail. Check that the launcher's java.io.tmpdir or config dir is writable.");
-                return;
-            }
-
-            quicheNativeAvailable = "aarch64".equals(System.getProperty("os.arch"))
-                    && extractNative(QUICHE_NATIVE, targetDir, "link.e4mc.native_path", "quiche");
-            preloadCxxRuntime(targetDir);
-
-            // libiroh_java.so wants an initialized android app context (ndk-context) that a
-            // launcher JVM never has, and touching it aborts the whole process. dialtone p2p
-            // stays off, relay hosting doesn't use it.
-
-            if (!quicheNativeAvailable) {
-                LOGGER.warn("e4all: No Bionic QUIC native bundled for this device (os.arch={}). "
-                        + "Relay hosting will not work.", System.getProperty("os.arch"));
-            }
-            if (!irohNativeAvailable && Config.INSTANCE != null) {
-                LOGGER.info("e4all: No Bionic iroh native for this device; Dialtone direct connections "
-                        + "will be disabled on Android (relayed play still works).");
-            }
-            LOGGER.info("e4all: Android native preparation done. quiche={}, iroh={}", quicheNativeAvailable, irohNativeAvailable);
-        } catch (Throwable t) {
-            LOGGER.error("e4all: Failed to prepare Android natives; falling back to default loader behavior.", t);
+            System.setProperty("link.e4mc.native_path", quiche.toAbsolutePath().toString());
+            quicheNativeAvailable = true;
+            irohNativeAvailable = false;
+            lastError = "none";
+            LOGGER.info("e4all: verified Android QUIC native is ready; iroh P2P remains unavailable in launcher JVMs");
+            return true;
+        } catch (Throwable error) {
+            lastError = error.toString();
             quicheNativeAvailable = false;
             irohNativeAvailable = false;
-        }
-    }
-
-    public static boolean hasQuicheNative() {
-        return quicheNativeAvailable;
-    }
-
-    public static boolean hasIrohNative() {
-        return irohNativeAvailable;
-    }
-
-    // Candidate directories (writable + exec)
-    private static Path pickWritableExecDir() {
-        String[] candidates = {
-                System.getProperty("java.io.tmpdir"),   // Pojav-family launchers point this at app-private cache
-                System.getProperty("user.home"),         // launcher-managed home, usually app files dir
-        };
-        for (String raw : candidates) {
-            if (raw == null || raw.isBlank()) {
-                continue;
-            }
-            try {
-                Path dir = Path.of(raw);
-                Files.createDirectories(dir);
-                if (!Files.isWritable(dir)) {
-                    LOGGER.debug("e4all: {} not writable, trying next candidate", dir);
-                    continue;
-                }
-                Path target = dir.resolve("e4all-natives");
-                // TMPDIR exists but e4all-natives doesn't; Files.copy won't create parents
-                Files.createDirectories(target);
-                if (!Files.isWritable(target)) {
-                    LOGGER.debug("e4all: {} not writable, trying next candidate", target);
-                    continue;
-                }
-                return target;
-            } catch (Throwable t) {
-                LOGGER.debug("e4all: candidate dir {} unusable: {}", raw, t.toString());
-            }
-        }
-        return null;
-    }
-
-    private static void preloadCxxRuntime(Path targetDir) {
-        String resource = "/assets/e4all/natives/android-" + System.getProperty("os.arch", "") + "/libc++_shared.so";
-        try (InputStream in = AndroidNatives.class.getResourceAsStream(resource)) {
-            if (in == null) {
-                return;
-            }
-            Path out = targetDir.resolve("libc++_shared.so");
-            Files.copy(in, out, StandardCopyOption.REPLACE_EXISTING);
-            String abs = out.toAbsolutePath().toString();
-            try {
-                System.load(abs);
-            } catch (Throwable ignored) {
-                // shim path below is a second chance
-            }
-            if (loadCxxShim(targetDir) && preloadCxx0(abs)) {
-                LOGGER.info("e4all: preloaded libc++ runtime for Bionic natives (RTLD_GLOBAL)");
-            }
-        } catch (Throwable t) {
-            LOGGER.warn("e4all: could not preload libc++ runtime, the quiche native may fail to load", t);
-        }
-    }
-
-    private static boolean loadCxxShim(Path targetDir) {
-        String resource = "/assets/e4all/natives/android-" + System.getProperty("os.arch", "") + "/libcxxpreload.so";
-        try (InputStream in = AndroidNatives.class.getResourceAsStream(resource)) {
-            if (in == null) {
-                return false;
-            }
-            Path out = targetDir.resolve("libcxxpreload.so");
-            Files.copy(in, out, StandardCopyOption.REPLACE_EXISTING);
-            System.load(out.toAbsolutePath().toString());
-            return true;
-        } catch (Throwable t) {
-            LOGGER.warn("e4all: could not load the libcxxpreload shim", t);
+            LOGGER.warn("e4all: Android native library load failed", error);
+            reportUnavailable();
             return false;
         }
+    }
+
+    private static Path required(Map<String, Path> files, String name) {
+        Path path = files.get(name);
+        if (path == null) throw new IllegalStateException("Android manifest did not provide " + name);
+        return path;
     }
 
     private static native boolean preloadCxx0(String path);
 
-
-    private static boolean extractNative(String resource, Path targetDir,
-                                         String propertyName, String logName) {
-        try {
-            Path outFile = targetDir.resolve(resource.substring(resource.lastIndexOf('/') + 1));
-            try (InputStream in = AndroidNatives.class.getResourceAsStream(resource)) {
-                if (in == null) {
-                    LOGGER.debug("e4all: no bundled {} native at {}", logName, resource);
-                    return false;
-                }
-                Files.copy(in, outFile, StandardCopyOption.REPLACE_EXISTING);
-            }
-            try {
-                java.nio.file.attribute.PosixFileAttributeView posix =
-                        Files.getFileAttributeView(outFile, java.nio.file.attribute.PosixFileAttributeView.class);
-                if (posix != null) {
-                    posix.setPermissions(java.nio.file.attribute.PosixFilePermissions.fromString("rwxr-xr-x"));
-                }
-            } catch (Throwable ignored) {
-                // chmod is ignored on FAT-style mounts anyway, and dlopen doesn't require +x.
-            }
-            System.setProperty(propertyName, outFile.toAbsolutePath().toString());
-            LOGGER.info("e4all: using bundled Bionic {} native: {}", logName, outFile);
-            return true;
-        } catch (Throwable t) {
-            LOGGER.warn("e4all: could not prepare {} native for Android", logName, t);
-            return false;
+    private static void notifyOnce(net.minecraft.network.chat.Component message) {
+        if (Agnos.isClient() && Mirror.isInWorld() && USER_NOTIFIED.compareAndSet(false, true)) {
+            Mirror.addMessage(message);
         }
     }
+
+    public static void reportUnavailable() {
+        notifyOnce(Mirror.translatable("text.e4all_minecraft.android.nativesUnavailable"));
+    }
+
+    public static boolean hasQuicheNative() { return quicheNativeAvailable; }
+    public static boolean hasIrohNative() { return irohNativeAvailable; }
+    public static CompletableFuture<Boolean> preparation() { return preparation; }
+    public static String lastError() { return lastError; }
+    public static NativePlatform platform() { return detectedPlatform(); }
+    private static NativePlatform detectedPlatform() {
+        String abi = AndroidPlatform.abi();
+        return NativePlatform.registered("android", abi, "android-" + abi, "so");
+    }
+    public static Path cachePath() { return NativeDownloader.cacheDir(AndroidNativeFamily.INSTANCE, detectedPlatform()); }
+    public static Path loadPath() { return NativeDownloader.loadDir(AndroidNativeFamily.INSTANCE, detectedPlatform()); }
+    public static String hashStatus() { return NativeDownloader.cacheHashStatus(AndroidNativeFamily.INSTANCE, detectedPlatform()); }
+    public static String hostStatus() { return NativeDownloader.probeHosts(AndroidNativeFamily.INSTANCE, detectedPlatform()); }
 }

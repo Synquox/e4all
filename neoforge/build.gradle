@@ -10,7 +10,7 @@ architectury {
 
 configurations {
     common
-    shadowCommon // Don't use shadow from the shadow plugin since it *excludes* files.
+    shadowCommon
     compileClasspath.extendsFrom common
     runtimeClasspath.extendsFrom common
     developmentNeoForge.extendsFrom common
@@ -56,6 +56,12 @@ shadowJar {
     relocate "dev.dirs", "link.e4mc.shadow.dirs"
 }
 
+loom {
+    mixin {
+        useLegacyMixinAp = true
+    }
+}
+
 remapJar {
     input.set shadowJar.archiveFile
     dependsOn shadowJar
@@ -73,5 +79,31 @@ components.java {
     }
 }
 
+publishMods {
+    changelog = rootProject.ext.getLatestChangelog()
+    type = STABLE
 
-
+    curseforge {
+        accessToken = providers.environmentVariable("CURSEFORGE_TOKEN").orElse(providers.gradleProperty("curseforgeApiToken")).orElse("")
+        projectId = rootProject.curseforgeId
+        file = remapJar.archiveFile
+        additionalFiles.from(sourcesJar.archiveFile)
+        displayName = "e4all ${project.version} neoforge"
+        version = "${project.version}-neoforge"
+        modLoaders.add("neoforge")
+        minecraftVersions.addAll(rootProject.ext.neoforgeMcVersions)
+        client = true
+        server = true
+    }
+
+    modrinth("modrinthNeoForge") {
+        accessToken = providers.environmentVariable("MODRINTH_TOKEN").orElse(providers.gradleProperty("modrinthApiToken")).orElse("")
+        projectId = rootProject.modrinthId
+        file = remapJar.archiveFile
+        additionalFiles.from(sourcesJar.archiveFile)
+        displayName = "e4all ${project.version} neoforge"
+        version = "${project.version}-neoforge"
+        modLoaders.addAll("neoforge")
+        minecraftVersions.addAll(rootProject.ext.neoforgeMcVersions)
+    }
+}

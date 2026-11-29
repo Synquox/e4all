@@ -1,0 +1,10 @@
+{
+  "text.e4mc_minecraft.domainAssigned": "Permainan tempatan dianjurkan pada domain [%s]",
+  "text.e4mc_minecraft.closeServer": "Permainan tempatan tidak lagi dianjurkan secara terbuka",
+  "text.e4mc_minecraft.serverAlreadyClosed": "Permainan tempatan tidak dianjurkan secara terbuka",
+  "text.e4mc_minecraft.clickToStop": " (Klik di sini untuk berhenti)",
+  "text.e4all_minecraft.error": "Sebuah ralat telah berlaku dalam e4all",
+
+  "commands.e4mc.usage": "Penggunaan: /e4all <offline|stop|restart>",
+  "commands.e4mc.unknown_command": "Subperintah tidak diketahui: %s"
+}

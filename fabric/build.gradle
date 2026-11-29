@@ -10,7 +10,7 @@ architectury {
 
 configurations {
     common
-    shadowCommon // Don't use shadow from the shadow plugin since it *excludes* files.
+    shadowCommon
     compileClasspath.extendsFrom common
     runtimeClasspath.extendsFrom common
     developmentFabric.extendsFrom common
@@ -88,15 +88,37 @@ tasks.register('patchFmj', Jar) {
     }
 }
 
-tasks.register("modernRemapJar", net.fabricmc.loom.task.RemapJarTask) {
-    injectAccessWidener = true
-    input.set patchFmj.archiveFile
-    dependsOn patchFmj
+tasks.register("modernRemapJar", Jar) {
     archiveClassifier = "modern"
-    sourceNamespace = "intermediary"
-    targetNamespace = "named"
-    addNestedDependencies = true
-    nestedJars.from(tasks.remapJar.nestedJars)
+    dependsOn patchFmj, tasks.remapJar
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    reproducibleFileOrder = true
+    preserveFileTimestamps = false
+
+    def nestedFiles = tasks.remapJar.nestedJars
+    def fmjDir = layout.buildDirectory.dir("tmp/modernFmj")
+    inputs.files(nestedFiles)
+
+    manifest {
+        attributes("Fabric-Mapping-Namespace": "named")
+    }
+
+    from(zipTree(patchFmj.archiveFile)) {
+        exclude "fabric.mod.json"
+    }
+    from(fmjDir)
+    into("META-INF/jars") {
+        from(nestedFiles)
+    }
+
+    doFirst {
+        def outDir = fmjDir.get().asFile
+        outDir.mkdirs()
+        def fmjText = zipTree(patchFmj.archiveFile).matching { include "fabric.mod.json" }.singleFile.getText("UTF-8")
+        def json = new groovy.json.JsonSlurper().parseText(fmjText)
+        json.jars = nestedFiles.files.sort { it.name }.collect { [file: "META-INF/jars/${it.name}"] }
+        new File(outDir, "fabric.mod.json").setText(groovy.json.JsonOutput.toJson(json), "UTF-8")
+    }
 }
 
 assemble.dependsOn(modernRemapJar)
@@ -136,44 +158,20 @@ publishMods {
     file = remapJar.archiveFile
     type = STABLE
     changelog = rootProject.ext.getLatestChangelog()
-    modLoaders.add("fabric")
-    modLoaders.add("quilt")
-
-    version = project.version + "-fabric"
-    displayName = "[Fabric] $project.version"
 
     // Uncomment your desired platform(s)
     curseforge {
-        accessToken = project.findProperty("curseforgeApiToken") ?: ""
-        projectId = project.findProperty("curseforgeId") ?: ""
-        minecraftVersions.addAll(
-                "1.18", "1.18.1", "1.18.2",
-                "1.19", "1.19.1", "1.19.2", "1.19.3", "1.19.4",
-                "1.20", "1.20.1", "1.20.2", "1.20.3", "1.20.4", "1.20.5", "1.20.6",
-                "1.21", "1.21.1", "1.21.2", "1.21.3", "1.21.4", "1.21.5", "1.21.6", "1.21.7", "1.21.8", "1.21.9", "1.21.10", "1.21.11"
-        )
-
-        requires {
-            slug = "fabric-api"
-        }
+        accessToken = providers.environmentVariable("CURSEFORGE_TOKEN").orElse(providers.gradleProperty("curseforgeApiToken")).orElse("")
+        projectId = rootProject.curseforgeId
+        additionalFiles.from(sourcesJar.archiveFile)
+        modLoaders.addAll("fabric", "quilt")
+        version = project.version + "-fabric"
+        displayName = "[Fabric] $project.version"
+        minecraftVersions.addAll(rootProject.ext.legacyMcVersions)
+        client = true
+        server = true
 
         optional {
-            slug = "mcqoy"
-        }
-    }
-
-    modrinth {
-        accessToken = project.findProperty("modrinthApiToken") ?: ""
-        projectId = project.findProperty("modrinthId") ?: ""
-        additionalFiles.from(sourcesJar.archiveFile)
-        minecraftVersions.addAll(
-                "1.18", "1.18.1", "1.18.2",
-                "1.19", "1.19.1", "1.19.2", "1.19.3", "1.19.4",
-                "1.20", "1.20.1", "1.20.2", "1.20.3", "1.20.4", "1.20.5", "1.20.6",
-                "1.21", "1.21.1", "1.21.2", "1.21.3", "1.21.4", "1.21.5", "1.21.6", "1.21.7", "1.21.8", "1.21.9", "1.21.10", "1.21.11"
-        )
-
-        requires {
             slug = "fabric-api"
         }
 
@@ -183,14 +181,18 @@ publishMods {
     }
 
     curseforge("curseforgeModern") {
-        accessToken = project.findProperty("curseforgeApiToken") ?: ""
-        projectId = project.findProperty("curseforgeId") ?: ""
+        accessToken = providers.environmentVariable("CURSEFORGE_TOKEN").orElse(providers.gradleProperty("curseforgeApiToken")).orElse("")
+        projectId = rootProject.curseforgeId
+        file = modernRemapJar.archiveFile
+        additionalFiles.from(sourcesJar.archiveFile)
         version = project.version + "-fabric-modern"
-        minecraftVersions.addAll(
-                "26.1", "26.2", "26.3-snapshot-9", "26.3", "26.4-snapshot-1", "26.4-snapshot-2", "26.4-snapshot-3", "26.4-snapshot-4", "26.4-snapshot-5"
-        )
+        displayName = "[Fabric Modern] $project.version"
+        modLoaders.addAll("fabric", "quilt")
+        minecraftVersions.addAll(rootProject.ext.modernMcVersions)
+        client = true
+        server = true
 
-        requires {
+        optional {
             slug = "fabric-api"
         }
 
@@ -198,22 +200,32 @@ publishMods {
             slug = "mcqoy"
         }
     }
-
-    modrinth("modrinthModern") {
-        accessToken = project.findProperty("modrinthApiToken") ?: ""
-        projectId = project.findProperty("modrinthId") ?: ""
-        file = modernRemapJar.archiveFile
-        version = project.version + "-fabric-modern"
-        minecraftVersions.addAll(
-                "26.1", "26.2", "26.3-snapshot-9", "26.3", "26.4-snapshot-1", "26.4-snapshot-2", "26.4-snapshot-3", "26.4-snapshot-4", "26.4-snapshot-5"
-        )
-
-        requires {
-            slug = "fabric-api"
-        }
+    modrinth("modrinthFabric") {
+        accessToken = providers.environmentVariable("MODRINTH_TOKEN").orElse(providers.gradleProperty("modrinthApiToken")).orElse("")
+        projectId = rootProject.modrinthId
+        file = remapJar.archiveFile
+        additionalFiles.from(sourcesJar.archiveFile)
+        displayName = "e4all ${project.version} fabric"
+        version = "${project.version}-fabric"
+        modLoaders.addAll("fabric")
+        minecraftVersions.addAll(rootProject.ext.legacyMcVersions)
 
         optional {
-            slug = "mcqoy"
+            slug = "fabric-api"
+        }
+    }
+    modrinth("modrinthFabricModern") {
+        accessToken = providers.environmentVariable("MODRINTH_TOKEN").orElse(providers.gradleProperty("modrinthApiToken")).orElse("")
+        projectId = rootProject.modrinthId
+        file = modernRemapJar.archiveFile
+        additionalFiles.from(sourcesJar.archiveFile)
+        displayName = "e4all ${project.version} fabric modern"
+        version = "${project.version}-fabric-modern"
+        modLoaders.addAll("fabric", "quilt")
+        minecraftVersions.addAll(rootProject.ext.modernMcVersions)
+
+        optional {
+            slug = "fabric-api"
         }
     }
 }

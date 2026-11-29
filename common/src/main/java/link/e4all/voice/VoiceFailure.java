@@ -10,7 +10,8 @@ public enum VoiceFailure {
     UPNP_DENIED(6, "upnp_denied", "text.e4all_minecraft.voice.fail.upnpDenied"),
     FIREWALL(7, "firewall", "text.e4all_minecraft.voice.fail.firewall"),
     TRANSPORT_UNAVAILABLE(8, "transport_unavailable", "text.e4all_minecraft.voice.fail.transportUnavailable"),
-    NEGOTIATION_TIMEOUT(9, "negotiation_timeout", "text.e4all_minecraft.voice.fail.negotiationTimeout");
+    NEGOTIATION_TIMEOUT(9, "negotiation_timeout", "text.e4all_minecraft.voice.fail.negotiationTimeout"),
+    PEER_LACKS_SVC(10, "peer_lacks_svc", "text.e4all_minecraft.voice.fail.peerLacksSvc");
 
     public final int ordinal;
     public final String logTag;

@@ -1,0 +1,47 @@
+{
+  "schemaVersion": 1,
+  "id": "${mod_id}",
+  "version": "${version}",
+  "name": "e4all Legacy",
+  "description": "Open a LAN server to anyone, anywhere, anytime.",
+  "authors": [
+    "JustPixel",
+    "skyevg",
+    "xhyrom"
+  ],
+  "contact": {
+    "homepage": "https://modrinth.com/mod/e4all",
+    "sources": "https://github.com/Synquox/e4all"
+  },
+  "license": "MIT",
+  "icon": "assets/${mod_id}/icon.png",
+  "environment": "*",
+  "entrypoints": {
+    "main": [
+      "link.e4mc.E4mcClientOrnithe"
+    ]
+  },
+  "mixins": [
+    "e4all_legacy.mixins.json",
+    "e4all_legacy.ornithe.mixins.json"
+  ],
+  "depends": {
+    "fabricloader": ">=0.14.19",
+    "minecraft": [
+      "1.9",
+      "1.9.1",
+      "1.9.2",
+      "1.9.3",
+      "1.9.4",
+      "1.10",
+      "1.10.1",
+      "1.10.2",
+      "1.11",
+      "1.11.1",
+      "1.11.2",
+      "1.12",
+      "1.12.1",
+      "1.12.2"
+    ]
+  }
+}

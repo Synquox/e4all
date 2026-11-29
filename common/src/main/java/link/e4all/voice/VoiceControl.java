@@ -17,10 +17,11 @@ import java.util.List;
 // Voice control signaling over e4all:voice
 public final class VoiceControl {
 
-    public static final byte MSG_HELLO  = 0x01;
-    public static final byte MSG_OFFER  = 0x02;
-    public static final byte MSG_RESULT = 0x03;
-    public static final byte MSG_READY  = 0x04;
+    public static final byte MSG_HELLO         = 0x01;
+    public static final byte MSG_OFFER         = 0x02;
+    public static final byte MSG_RESULT        = 0x03;
+    public static final byte MSG_READY         = 0x04;
+    public static final byte MSG_RETRY_REQUEST = 0x05;
 
     public static final byte TRANSPORT_DIALTONE = 0;
     public static final byte TRANSPORT_UDP      = 1;
@@ -99,10 +100,9 @@ public final class VoiceControl {
         }
     }
 
-    private static final java.util.concurrent.ConcurrentHashMap<String, Integer> lastServerHash = new java.util.concurrent.ConcurrentHashMap<>();
-    private static final java.util.concurrent.ConcurrentHashMap<String, Long> lastServerTime = new java.util.concurrent.ConcurrentHashMap<>();
-    private static volatile int lastClientHash = 0;
-    private static volatile long lastClientTime = 0L;
+    public static byte[] encodeRetryRequest() {
+        return new byte[]{MSG_RETRY_REQUEST};
+    }
 
     public static void handleServerPayloadDirect(ServerPlayer player, byte[] data) {
         if (player == null || data == null || data.length < 1) return;
@@ -131,15 +131,6 @@ public final class VoiceControl {
 
     public static void dispatchServerMessage(ServerPlayer player, byte[] data) {
         if (player == null || data == null || data.length < 1) return;
-        String uuid = player.getStringUUID();
-        int hash = java.util.Arrays.hashCode(data);
-        long now = System.currentTimeMillis();
-        Integer prevHash = lastServerHash.put(uuid, hash);
-        Long prevTime = lastServerTime.put(uuid, now);
-        if (prevHash != null && prevHash == hash && prevTime != null && (now - prevTime) < 2000) {
-            E4allClient.LOGGER.debug("e4all voice: ignoring duplicate server control message from {}", player.getScoreboardName());
-            return;
-        }
         try {
             DataInputStream in = new DataInputStream(new ByteArrayInputStream(data));
             byte type = in.readByte();
@@ -183,14 +174,6 @@ public final class VoiceControl {
 
     public static void dispatchClientMessage(byte[] data) {
         if (data == null || data.length < 1) return;
-        int hash = java.util.Arrays.hashCode(data);
-        long now = System.currentTimeMillis();
-        if (lastClientHash == hash && (now - lastClientTime) < 2000) {
-            E4allClient.LOGGER.debug("e4all voice: ignoring duplicate client control message");
-            return;
-        }
-        lastClientHash = hash;
-        lastClientTime = now;
         try {
             DataInputStream in = new DataInputStream(new ByteArrayInputStream(data));
             byte type = in.readByte();
@@ -212,6 +195,9 @@ public final class VoiceControl {
                     int failOrd = in.readByte();
                     VoiceFailure failure = failOrd >= 0 ? VoiceFailure.fromOrdinal(failOrd) : null;
                     ClientVoiceNegotiator.INSTANCE.onReady(ok, transport, rttMs, failure);
+                }
+                case MSG_RETRY_REQUEST -> {
+                    ClientVoiceNegotiator.INSTANCE.retry();
                 }
                 case MSG_HELLO, MSG_RESULT -> {
                     // Loopback on integrated server: host received own broadcast/client message
@@ -257,42 +243,93 @@ public final class VoiceControl {
         }
     }
 
-    public static ServerPlayer extractServerPlayer(Object listener) {
-        if (listener == null) return null;
-        if (listener instanceof ServerPlayer sp) return sp;
-        for (String fieldName : new String[]{"player", "field_14898", "f_9712_"}) {
+    @FunctionalInterface
+    private interface MemberReader<R> {
+        R read(Object target) throws Throwable;
+    }
+
+    private static final ClassValue<MemberReader<ServerPlayer>> PLAYER_FROM_LISTENER = new ClassValue<>() {
+        @Override
+        protected MemberReader<ServerPlayer> computeValue(Class<?> type) {
+            MemberReader<ServerPlayer> reader = resolveFieldOrMethod(type, ServerPlayer.class,
+                    new String[]{"player", "field_14898", "f_9712_"}, true);
+            return reader != null ? reader : target -> null;
+        }
+    };
+
+    private static final ClassValue<MemberReader<Connection>> CONNECTION_FROM_LISTENER = new ClassValue<>() {
+        @Override
+        protected MemberReader<Connection> computeValue(Class<?> type) {
+            MemberReader<Connection> reader = resolveFieldOrMethod(type, Connection.class, new String[0], true);
+            return reader != null ? reader : target -> null;
+        }
+    };
+
+    private static final ClassValue<MemberReader<MinecraftServer>> SERVER_FROM_PLAYER = new ClassValue<>() {
+        @Override
+        protected MemberReader<MinecraftServer> computeValue(Class<?> type) {
+            MemberReader<MinecraftServer> reader = resolveFieldOrMethod(type, MinecraftServer.class,
+                    new String[]{"server"}, false);
+            if (reader != null) return reader;
             try {
-                Field f = findField(listener.getClass(), fieldName);
-                if (f != null) {
-                    f.setAccessible(true);
-                    Object val = f.get(listener);
-                    if (val instanceof ServerPlayer sp) return sp;
+                Method m = type.getMethod("getServer");
+                if (m.getParameterCount() == 0 && MinecraftServer.class.isAssignableFrom(m.getReturnType())) {
+                    m.setAccessible(true);
+                    return target -> (MinecraftServer) m.invoke(target);
                 }
             } catch (Throwable ignored) {}
+            reader = resolveFieldOrMethod(type, MinecraftServer.class, new String[0], false);
+            return reader != null ? reader : target -> null;
         }
-        // field reads only to avoid invoking listener methods off-thread
-        Class<?> c = listener.getClass();
+    };
+
+    private static final ClassValue<MemberReader<MinecraftServer>> SERVER_FROM_LISTENER = new ClassValue<>() {
+        @Override
+        protected MemberReader<MinecraftServer> computeValue(Class<?> type) {
+            MemberReader<MinecraftServer> reader = resolveFieldOrMethod(type, MinecraftServer.class,
+                    new String[]{"server", "field_14896", "f_9711_"}, true);
+            return reader != null ? reader : target -> null;
+        }
+    };
+
+    @SuppressWarnings("unchecked")
+    private static <T> MemberReader<T> resolveFieldOrMethod(Class<?> type, Class<T> targetType,
+                                                            String[] preferredFieldNames, boolean allowMethodFallback) {
+        for (String fieldName : preferredFieldNames) {
+            Field f = findField(type, fieldName);
+            if (f != null && targetType.isAssignableFrom(f.getType())) {
+                f.setAccessible(true);
+                return target -> (T) f.get(target);
+            }
+        }
+        Class<?> c = type;
         while (c != null && c != Object.class) {
             for (Field f : c.getDeclaredFields()) {
-                if (ServerPlayer.class.isAssignableFrom(f.getType())) {
-                    try {
-                        f.setAccessible(true);
-                        Object val = f.get(listener);
-                        if (val instanceof ServerPlayer sp) return sp;
-                    } catch (Throwable ignored) {}
+                if (targetType.isAssignableFrom(f.getType())) {
+                    f.setAccessible(true);
+                    return target -> (T) f.get(target);
                 }
             }
             c = c.getSuperclass();
         }
-        for (Method m : listener.getClass().getMethods()) {
-            if (m.getParameterCount() == 0 && ServerPlayer.class.isAssignableFrom(m.getReturnType())) {
-                try {
+        if (allowMethodFallback) {
+            for (Method m : type.getMethods()) {
+                if (m.getParameterCount() == 0 && targetType.isAssignableFrom(m.getReturnType())) {
                     m.setAccessible(true);
-                    Object val = m.invoke(listener);
-                    if (val instanceof ServerPlayer sp) return sp;
-                } catch (Throwable ignored) {}
+                    return target -> (T) m.invoke(target);
+                }
             }
         }
+        return null;
+    }
+
+    public static ServerPlayer extractServerPlayer(Object listener) {
+        if (listener == null) return null;
+        if (listener instanceof ServerPlayer sp) return sp;
+        try {
+            ServerPlayer sp = PLAYER_FROM_LISTENER.get(listener.getClass()).read(listener);
+            if (sp != null) return sp;
+        } catch (Throwable ignored) {}
         try {
             Connection conn = getConnectionFromListener(listener);
             if (conn != null) {
@@ -309,99 +346,33 @@ public final class VoiceControl {
         return null;
     }
 
-    private static Connection getConnectionFromListener(Object listener) {
+    public static Connection getConnectionFromListener(Object listener) {
         if (listener == null) return null;
         if (listener instanceof Connection cn) return cn;
-        for (Class<?> cl = listener.getClass(); cl != null && cl != Object.class; cl = cl.getSuperclass()) {
-            for (Field f : cl.getDeclaredFields()) {
-                if (Connection.class.isAssignableFrom(f.getType())) {
-                    try {
-                        f.setAccessible(true);
-                        Object val = f.get(listener);
-                        if (val instanceof Connection cn) return cn;
-                    } catch (Throwable ignored) {}
-                }
-            }
+        try {
+            return CONNECTION_FROM_LISTENER.get(listener.getClass()).read(listener);
+        } catch (Throwable ignored) {
+            return null;
         }
-        for (Method m : listener.getClass().getMethods()) {
-            if (m.getParameterCount() == 0 && Connection.class.isAssignableFrom(m.getReturnType())) {
-                try {
-                    m.setAccessible(true);
-                    Object val = m.invoke(listener);
-                    if (val instanceof Connection cn) return cn;
-                } catch (Throwable ignored) {}
-            }
-        }
-        return null;
     }
 
     // server field is public on old versions and private on 26.x
     public static MinecraftServer extractServer(ServerPlayer player) {
         if (player == null) return null;
         try {
-            Field f = findField(player.getClass(), "server");
-            if (f != null) {
-                f.setAccessible(true);
-                Object val = f.get(player);
-                if (val instanceof MinecraftServer server) return server;
-            }
-        } catch (Throwable ignored) {}
-        try {
-            Method m = player.getClass().getMethod("getServer");
-            Object val = m.invoke(player);
-            if (val instanceof MinecraftServer server) return server;
-        } catch (Throwable ignored) {}
-        Class<?> c = player.getClass();
-        while (c != null && c != Object.class) {
-            for (Field f : c.getDeclaredFields()) {
-                if (MinecraftServer.class.isAssignableFrom(f.getType())) {
-                    try {
-                        f.setAccessible(true);
-                        Object val = f.get(player);
-                        if (val instanceof MinecraftServer server) return server;
-                    } catch (Throwable ignored) {}
-                }
-            }
-            c = c.getSuperclass();
+            return SERVER_FROM_PLAYER.get(player.getClass()).read(player);
+        } catch (Throwable ignored) {
+            return null;
         }
-        return null;
     }
 
     public static MinecraftServer extractServerFromListener(Object listener) {
         if (listener == null) return null;
-        for (String fieldName : new String[]{"server", "field_14896", "f_9711_"}) {
-            try {
-                Field f = findField(listener.getClass(), fieldName);
-                if (f != null) {
-                    f.setAccessible(true);
-                    Object val = f.get(listener);
-                    if (val instanceof MinecraftServer s) return s;
-                }
-            } catch (Throwable ignored) {}
+        try {
+            return SERVER_FROM_LISTENER.get(listener.getClass()).read(listener);
+        } catch (Throwable ignored) {
+            return null;
         }
-        Class<?> c = listener.getClass();
-        while (c != null && c != Object.class) {
-            for (Field f : c.getDeclaredFields()) {
-                if (MinecraftServer.class.isAssignableFrom(f.getType())) {
-                    try {
-                        f.setAccessible(true);
-                        Object val = f.get(listener);
-                        if (val instanceof MinecraftServer s) return s;
-                    } catch (Throwable ignored) {}
-                }
-            }
-            c = c.getSuperclass();
-        }
-        for (Method m : listener.getClass().getMethods()) {
-            if (m.getParameterCount() == 0 && MinecraftServer.class.isAssignableFrom(m.getReturnType())) {
-                try {
-                    m.setAccessible(true);
-                    Object val = m.invoke(listener);
-                    if (val instanceof MinecraftServer s) return s;
-                } catch (Throwable ignored) {}
-            }
-        }
-        return null;
     }
 
     private static Field findField(Class<?> clazz, String name) {

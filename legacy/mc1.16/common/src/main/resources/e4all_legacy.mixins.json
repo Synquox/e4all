@@ -1,0 +1,30 @@
+{
+  "required": true,
+  "minVersion": "0.7",
+  "package": "link.e4mc.mixin",
+  "compatibilityLevel": "JAVA_8",
+  "mixins": [
+    "BanPlayerCommandsMixin",
+    "BanListCommandsMixin",
+    "PardonCommandMixin",
+    "WhitelistCommandMixin",
+    "ServerConnectionListenerMixin",
+    "ServerLoginPacketListenerImplMixin",
+    "ServerboundKeyPacketMixin",
+    "ConnectionMixin",
+    "CommandsMixin",
+    "netty.NativeLibraryLoaderMixin"
+  ],
+  "client": [
+    "PlayerListMixin",
+    "ScreenAccessor",
+    "ShareToLanScreenMixin",
+    "ServerAddressMixin",
+    "ConnectScreenThreadMixin",
+    "ServerStatusPingerMixin",
+    "ClientHandshakePacketListenerImplMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

@@ -131,40 +131,52 @@ public class DialtoneChannel extends AbstractChannel {
         if (!readInFlight.compareAndSet(false, true)) {
             return;
         }
-        stream.readIrohStreamByteArray(READ_CHUNK_BYTES).thenAccept(arr -> {
-            readInFlight.set(false);
-            // All pipeline events must be fired on the event loop thread.
-            // The iroh CompletableFuture may complete on a native thread.
-            eventLoop().execute(() -> {
-                if (arr == null || arr.length == 0) {
-                    if (!closed) {
-                        // EOF: use close() so channelInactive fires and handlers can deregister
-                        close();
+        try {
+            stream.readIrohStreamByteArray(READ_CHUNK_BYTES).thenAccept(arr -> {
+                readInFlight.set(false);
+                // All pipeline events must be fired on the event loop thread.
+                // The iroh CompletableFuture may complete on a native thread.
+                eventLoop().execute(() -> {
+                    if (arr == null || arr.length == 0) {
+                        if (!closed) {
+                            // EOF: use close() so channelInactive fires and handlers can deregister
+                            close();
+                        }
+                        return;
                     }
-                    return;
-                }
-                trackRead(arr.length);
-                pipeline().fireChannelRead(Unpooled.wrappedBuffer(arr));
-                pipeline().fireChannelReadComplete();
-                // Schedule next read on event loop to avoid stack overflow from
-                // synchronous CompletableFuture completion
-                if (isActive() && config().isAutoRead()) {
-                    doBeginRead();
-                }
-            });
-        }).exceptionally(t -> {
-            readInFlight.set(false);
-            eventLoop().execute(() -> {
-                if (!closed) {
-                    if (isConnectionLost(t)) {
-                        close();
-                    } else {
-                        pipeline().fireExceptionCaught(t);
+                    trackRead(arr.length);
+                    pipeline().fireChannelRead(Unpooled.wrappedBuffer(arr));
+                    pipeline().fireChannelReadComplete();
+                    // Schedule next read on event loop to avoid stack overflow from
+                    // synchronous CompletableFuture completion
+                    if (isActive() && config().isAutoRead()) {
+                        doBeginRead();
                     }
-                }
+                });
+            }).exceptionally(t -> {
+                readInFlight.set(false);
+                eventLoop().execute(() -> handleReadFailure(t));
+                return null;
             });
-            return null;
-        });
+        } catch (Throwable t) {
+            readInFlight.set(false);
+            handleReadFailure(t);
+        }
+    }
+
+    void handleReadFailure(Throwable t) {
+        if (closed) {
+            return;
+        }
+        if (isConnectionLost(t)) {
+            close();
+            return;
+        }
+        pipeline().fireExceptionCaught(t);
+        // Resume reading if the pipeline kept the channel active after a non-fatal error
+        if (isActive() && config().isAutoRead()) {
+            doBeginRead();
+        }
     }
 
     public static boolean isConnectionLost(Throwable t) {
@@ -209,16 +221,13 @@ public class DialtoneChannel extends AbstractChannel {
         while (true) {
             Object msg = in.current();
             if (msg == null) {
-                writeInFlight.set(false);
-                if (writePending.compareAndSet(true, false) && !closed) {
-                    eventLoop().execute(() -> unsafe().flush());
-                }
+                finishWriteCycle();
                 return;
             }
             if (!(msg instanceof ByteBuf candidate)) {
                 in.remove(new UnsupportedOperationException(
                         "unsupported message type: " + StringUtil.simpleClassName(msg)));
-                writeInFlight.set(false);
+                finishWriteCycle();
                 return;
             }
             if (!candidate.isReadable()) {
@@ -255,7 +264,7 @@ public class DialtoneChannel extends AbstractChannel {
                 }).exceptionally(t -> {
                     eventLoop().execute(() -> {
                         in.remove(t);
-                        writeInFlight.set(false);
+                        finishWriteCycle();
                     });
                     return null;
                 });
@@ -270,14 +279,21 @@ public class DialtoneChannel extends AbstractChannel {
                 }).exceptionally(t -> {
                     eventLoop().execute(() -> {
                         in.remove(t);
-                        writeInFlight.set(false);
+                        finishWriteCycle();
                     });
                     return null;
                 });
             }
         } catch (Throwable e) {
             in.remove(e);
-            writeInFlight.set(false);
+            finishWriteCycle();
+        }
+    }
+
+    private void finishWriteCycle() {
+        writeInFlight.set(false);
+        if (writePending.compareAndSet(true, false) && !closed) {
+            eventLoop().execute(() -> unsafe().flush());
         }
     }
 
@@ -313,17 +329,20 @@ public class DialtoneChannel extends AbstractChannel {
                     doWriteNext(in);
                 });
             }).exceptionally(t -> {
-                eventLoop().execute(() -> writeFailed(t));
+                eventLoop().execute(() -> writeFailed(in, t));
                 return null;
             });
         } catch (Throwable e) {
-            writeFailed(e);
+            writeFailed(in, e);
         }
         return true;
     }
 
-    private void writeFailed(Throwable t) {
-        writeInFlight.set(false);
+    private void writeFailed(ChannelOutboundBuffer in, Throwable t) {
+        if (in != null) {
+            in.remove(t);
+        }
+        finishWriteCycle();
         if (!closed) {
             if (isConnectionLost(t)) {
                 close();
@@ -376,7 +395,7 @@ public class DialtoneChannel extends AbstractChannel {
 
             try {
                 if (remoteAddress instanceof DialtoneAddress dialtoneAddress) {
-                    // voice uses the dedicated relay-less endpoint, so voice stays direct
+                    // voice uses its own endpoint with VOICE_ALPN and the configured relay map
                     Endpoint connectEndpoint;
                     if (DialtoneAddress.VOICE_ALPN.equals(dialtoneAddress.alpn)) {
                         connectEndpoint = VoiceEndpointStack.INSTANCE.getOrCreate();

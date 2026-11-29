@@ -1,5 +1,29 @@
 # Changelog
 
+## 2.5.5
+
+* Updated the Discord invite link in `fabric.mod.json`.
+* Fixed relay map fallback caching so failed fetches aren't stuck cached for 10 min.
+* Fixed some `DialtoneChannel` read/write queue issues and added limits/cleanup to `NetDns` lookups.
+* Voice chat P2P fixes (async Dialtone/RTT, buffer/queue handling, cleanup on player leave). Added `/e4all voice retry [player]`.
+* Added `/e4all status`. `/e4all conninfo <player>` now works on 1.18-1.20.1. Added tooltip for Online Mode button (1.19.3+) and a whitelist hint when hosting offline.
+* Fixed missing translation keys, updated English/German translations.
+* `/e4all doctor` and native host checks run in parallel now, also cached native hash/config files.
+* Split `VoiceControlPayload` into smaller classes, cached reflection lookups for screens.
+* ARM64 support for Windows, Linux and macOS desktops.
+* Android just uses the regular jar now, it downloads natives on first launch (no more separate -android file).
+* `/e4all doctor` now shows native download info.
+* Forge builds for 1.18 through 26.3 (legacy jar for 1.18-1.20.4, modern jar for 1.20.5+).
+* 26.4-pre-1 and 26.4-pre-2 support (including the 26.4-pre-1 login encryption changes).
+* Removed the required Fabric API dependency on Fabric (command registration now works directly via mixin without Fabric API).
+* Fixed the "Online Mode" button appearing in the wrong place on some versions.
+* Fixed "Invalid Session" for offline players joining LAN worlds.
+
+## 2.5.0
+
+* Java 8 legacy builds for 1.8.9, 1.12.2 and 1.16.5 (Forge, Fabric, Legacy Fabric, Ornithe, Quilt). These are in beta, no SVC yet.
+* GitHub issue templates for bug reports, feature requests and translations.
+
 ## 2.3.0
 
 * Ported Forge to Minecraft 1.20.6 - 26.3.
@@ -73,7 +97,7 @@
 
 ### 1.6.3
 * **Fixes:**
-  * Fixed "Invalid Session" connection issues for offline/cracked players joining LAN worlds.
+  * Fixed "Invalid Session" connection issues for offline players joining LAN worlds.
 * **Removals:**
   * Removed Simple Voice Chat (SVC) integration temporarily to resolve connection bugs.
 
