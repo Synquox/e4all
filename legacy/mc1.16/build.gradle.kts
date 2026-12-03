@@ -105,7 +105,7 @@ subprojects {
 }
 
 publishMods {
-    type = BETA
+    type = STABLE
     changelog = getLatestChangelog()
     version = "${modVersion}+1.16.5"
 

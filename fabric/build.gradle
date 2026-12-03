@@ -167,7 +167,7 @@ publishMods {
         modLoaders.addAll("fabric", "quilt")
         version = project.version + "-fabric"
         displayName = "[Fabric] $project.version"
-        minecraftVersions.addAll(rootProject.ext.legacyMcVersions)
+        minecraftVersions.addAll(rootProject.ext.fabricMcVersions)
         client = true
         server = true
 
@@ -208,7 +208,7 @@ publishMods {
         displayName = "e4all ${project.version} fabric"
         version = "${project.version}-fabric"
         modLoaders.addAll("fabric")
-        minecraftVersions.addAll(rootProject.ext.legacyMcVersions)
+        minecraftVersions.addAll(rootProject.ext.fabricMcVersions)
 
         optional {
             slug = "fabric-api"
