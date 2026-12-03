@@ -40,6 +40,7 @@ subprojects {
         maven("https://repo.spongepowered.org/maven/")
         maven("https://repo.sleeping.town/")
         maven("https://raw.githubusercontent.com/BleachDev/cursed-mappings/main/")
+        maven("https://maven.maxhenkel.de/repository/public")
     }
 
     base {
@@ -50,7 +51,7 @@ subprojects {
         inputs.property("version", modVersion)
         inputs.property("mod_id", modId)
 
-        filesMatching(listOf("mcmod.info", "fabric.mod.json", "${modId}.mixins.json")) {
+        filesMatching(listOf("mcmod.info", "fabric.mod.json", "${modId}.mixins.json", "${modId}.forge.mixins.json")) {
             expand(inputs.properties)
         }
     }

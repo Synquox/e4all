@@ -1,0 +1,16 @@
+{
+  "required": true,
+  "minVersion": "0.7",
+  "package": "link.e4mc.mixin.forge",
+  "compatibilityLevel": "JAVA_8",
+  "refmap": "${mod_id}.refmap.json",
+  "mixins": [
+    "NetHandlerPlayServerMixin"
+  ],
+  "client": [
+    "NetHandlerPlayClientMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

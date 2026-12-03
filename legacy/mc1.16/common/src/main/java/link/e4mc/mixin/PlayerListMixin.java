@@ -1,10 +1,12 @@
 package link.e4mc.mixin;
 
 import com.mojang.authlib.GameProfile;
+import link.e4all.voice.HostVoiceNegotiator;
 import link.e4mc.Config;
 import link.e4mc.E4mcClient;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.players.PlayerList;
 import net.minecraft.server.players.UserBanList;
 import net.minecraft.server.players.UserWhiteList;
@@ -28,8 +30,9 @@ public abstract class PlayerListMixin {
 
     @Shadow public abstract MinecraftServer getServer();
 
-    @Inject(method = "<init>", at = @At("TAIL"))
+    @Inject(method = "<init>", at = @At("RETURN"))
     void injectListLoads(CallbackInfo ci) {
+        E4mcClient.activeServer = this.getServer();
         if (Config.INSTANCE.restoreDedicatedCommands.value()) {
             setUsingWhiteList(Config.INSTANCE.useWhiteList.value());
             try {
@@ -54,6 +57,13 @@ public abstract class PlayerListMixin {
     public void allowOwnerLogin(SocketAddress socketAddress, GameProfile gameProfile, CallbackInfoReturnable<Component> cir) {
         if (this.getServer().isSingleplayerOwner(gameProfile)) {
             cir.setReturnValue(null);
+        }
+    }
+
+    @Inject(method = "remove", at = @At("HEAD"))
+    public void e4all$clearVoiceNegotiationOnLeave(ServerPlayer player, CallbackInfo ci) {
+        if (player != null) {
+            HostVoiceNegotiator.INSTANCE.clearPlayer(player.getUUID());
         }
     }
 }

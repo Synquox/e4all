@@ -55,6 +55,8 @@ import link.e4all.DialtoneControlMessages;
 import link.e4all.dialtone.DialtoneAddress;
 import link.e4all.dialtone.DialtoneServerChannel;
 import link.e4all.natives.DesktopNatives;
+import link.e4all.voice.HostVoiceNegotiator;
+import link.e4all.voice.VoiceConnectionManager;
 import link.e4mc.iroh.Endpoint;
 import link.e4mc.platform.Services;
 import link.e4mc.util.SSLUtil;
@@ -773,6 +775,11 @@ public class QuiclimeSession {
             }
             dialtoneChannel = null;
         }
+        try {
+            HostVoiceNegotiator.INSTANCE.stop();
+            VoiceConnectionManager.INSTANCE.closeAll();
+        } catch (Throwable ignored) {
+        }
         if (quicChannel != null) {
             try {
                 quicChannel.close();
@@ -825,6 +832,11 @@ public class QuiclimeSession {
             } catch (Throwable ignored) {
             }
             dialtoneChannel = null;
+        }
+        try {
+            HostVoiceNegotiator.INSTANCE.stop();
+            VoiceConnectionManager.INSTANCE.closeAll();
+        } catch (Throwable ignored) {
         }
         afterCloseIfPresent(quicChannel, a ->
                 afterCloseIfPresent(datagramChannel, b ->

@@ -400,8 +400,9 @@ public final class VoiceControlPayload {
     }
 
     public static byte[] readRemaining(FriendlyByteBuf buf) {
-        byte[] data = new byte[buf.readableBytes()];
-        buf.readBytes(data);
+        ByteBuf raw = buf;
+        byte[] data = new byte[raw.readableBytes()];
+        raw.readBytes(data);
         return data;
     }
 

@@ -14,7 +14,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 public abstract class CommandsMixin {
     @Shadow public abstract CommandDispatcher<CommandSourceStack> getDispatcher();
 
-    @Inject(method = "<init>", at = @At("TAIL"))
+    @Inject(method = "<init>", at = @At("RETURN"))
     public void init(Commands.CommandSelection commandSelection, CallbackInfo ci) {
         E4mcClient.registerCommands(getDispatcher());
     }

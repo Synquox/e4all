@@ -19,7 +19,7 @@ public class NetHandlerLoginServerThreadMixin {
     @Unique
     private NetHandlerLoginServer e4all$outer;
 
-    @Inject(method = "<init>", at = @At("TAIL"))
+    @Inject(method = "<init>", at = @At("RETURN"))
     private void e4all$captureOuter(NetHandlerLoginServer outer, String threadName, CallbackInfo ci) {
         this.e4all$outer = outer;
     }

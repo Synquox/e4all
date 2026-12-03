@@ -54,6 +54,8 @@ public class Config extends ReflectiveConfig {
     public final TrackedValue<String> inviteCodeServiceUrl = this.value("https://invite.e4all.link");
     @Comment("Whether to hide direct IP addresses from the relay")
     public final TrackedValue<Boolean> dialtoneSanitizeTicket = this.value(true);
+    @Comment("Whether to enable peer-to-peer Simple Voice Chat bridging when both players use e4all")
+    public final TrackedValue<Boolean> voiceP2PEnabled = this.value(true);
     @Comment("Keepalive probe interval in seconds to keep the relay session alive")
     public final TrackedValue<Integer> keepaliveIntervalSeconds = this.value(15);
     @Comment("How long (in ms) the connection to the relay may take before failing.")

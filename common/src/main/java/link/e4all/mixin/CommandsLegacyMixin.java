@@ -16,7 +16,7 @@ public abstract class CommandsLegacyMixin {
     @Shadow
     public abstract CommandDispatcher<CommandSourceStack> getDispatcher();
 
-    @Inject(method = "<init>", at = @At("TAIL"), require = 0)
+    @Inject(method = "<init>", at = @At("RETURN"), require = 0)
     private void e4all$registerCommands(CallbackInfo ci) {
         E4allClient.registerCommands(this.getDispatcher());
     }

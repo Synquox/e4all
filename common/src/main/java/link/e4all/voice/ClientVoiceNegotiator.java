@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 public final class ClientVoiceNegotiator {
@@ -46,11 +47,17 @@ public final class ClientVoiceNegotiator {
 
     private static final long LATE_RECOVERY_WINDOW_MS = 120_000L;
     private static final long RTT_PING_TIMEOUT_MS = 5_000L;
+    private static final int MAX_AUTO_RECONNECTS = 2;
+    private static final long AUTO_RECONNECT_DELAY_MS = 3_000L;
+    private static final long STABLE_CONNECTION_RESET_MS = 30_000L;
 
     private volatile DialtoneChannel voiceChannel;
     private volatile ChannelFuture activeDialFuture;
     private volatile ScheduledFuture<?> activeDialTimeout;
     private volatile ScheduledFuture<?> lateDialCutoffTimeout;
+    private final AtomicReference<ScheduledFuture<?>> activeAutoReconnect = new AtomicReference<>();
+    private final AtomicInteger autoReconnectAttempts = new AtomicInteger(0);
+    private volatile long connectedAtMs = 0L;
     private volatile boolean negotiating = false;
     private volatile boolean connectedMessageShown = false;
     private final AtomicBoolean failureMessageShown = new AtomicBoolean(false);
@@ -66,6 +73,14 @@ public final class ClientVoiceNegotiator {
     private ClientVoiceNegotiator() {}
 
     public void sendHello() {
+        sendHello(true);
+    }
+
+    private void sendHello(boolean resetAutoReconnect) {
+        if (resetAutoReconnect) {
+            cancelAutoReconnect();
+            autoReconnectAttempts.set(0);
+        }
         boolean hasVoiceClient = VoiceBridge.hasSvc();
         stopped = false;
         negotiationFailed = false;
@@ -417,6 +432,10 @@ public final class ClientVoiceNegotiator {
         }
     }
 
+    private void cancelAutoReconnect() {
+        cancelScheduled(activeAutoReconnect.getAndSet(null));
+    }
+
     private static void cancelScheduled(ScheduledFuture<?> future) {
         if (future != null) {
             future.cancel(false);
@@ -449,7 +468,28 @@ public final class ClientVoiceNegotiator {
         voiceChannel = null;
         if (stopped || !isSessionAlive()) return;
         negotiating = false;
-        E4allClient.LOGGER.warn("e4all voice: active Dialtone voice channel closed unexpectedly");
+        long connectedDurationMs = connectedAtMs > 0L ? (System.currentTimeMillis() - connectedAtMs) : 0L;
+        connectedAtMs = 0L;
+        if (connectedDurationMs >= STABLE_CONNECTION_RESET_MS) {
+            autoReconnectAttempts.set(0);
+        }
+        int attempt = autoReconnectAttempts.incrementAndGet();
+        if (attempt <= MAX_AUTO_RECONNECTS && VoiceBridge.hasSvc() && !AndroidDetector.isAndroid()) {
+            long delayMs = AUTO_RECONNECT_DELAY_MS * attempt;
+            long gen = dialGeneration.get();
+            E4allClient.LOGGER.warn(
+                    "e4all voice: active Dialtone voice channel closed unexpectedly; scheduling auto-reconnect (attempt {}/{}) in {}ms",
+                    attempt, MAX_AUTO_RECONNECTS, delayMs);
+            cancelAutoReconnect();
+            ScheduledFuture<?> scheduled = WATCHDOG.schedule(() -> {
+                if (stopped || dialGeneration.get() != gen || !isSessionAlive()) return;
+                if (negotiating || (voiceChannel != null && voiceChannel.isActive())) return;
+                executeRetry(false);
+            }, delayMs, TimeUnit.MILLISECONDS);
+            activeAutoReconnect.set(scheduled);
+            return;
+        }
+        E4allClient.LOGGER.warn("e4all voice: active Dialtone voice channel closed unexpectedly (auto-reconnect exhausted)");
         reportFailure(VoiceFailure.TRANSPORT_UNAVAILABLE);
     }
 
@@ -475,12 +515,17 @@ public final class ClientVoiceNegotiator {
         negotiationFailed = false;
         failureMessageShown.set(false);
         if (!connectedMessageShown) {
+            connectedAtMs = System.currentTimeMillis();
             connectedMessageShown = true;
             showSuccess(transport, rttMs);
         }
     }
 
     public void retry() {
+        executeRetry(true);
+    }
+
+    private void executeRetry(boolean resetAutoReconnect) {
         if (!VoiceBridge.hasSvc()) {
             reportFailure(VoiceFailure.PEER_LACKS_SVC);
             return;
@@ -490,6 +535,10 @@ public final class ClientVoiceNegotiator {
             return;
         }
         E4allClient.LOGGER.info("e4all voice: retrying voice negotiation on request");
+        if (resetAutoReconnect) {
+            cancelAutoReconnect();
+            autoReconnectAttempts.set(0);
+        }
         cancelActiveDial(true);
         DialtoneChannel ch = voiceChannel;
         voiceChannel = null;
@@ -503,14 +552,17 @@ public final class ClientVoiceNegotiator {
         try {
             Mirror.addMessage(Mirror.translatable("text.e4all_minecraft.voice.retrying"));
         } catch (Throwable ignored) {}
-        sendHello();
+        sendHello(resetAutoReconnect);
     }
 
     public void stop() {
         connectedMessageShown = false;
+        connectedAtMs = 0L;
         negotiating = false;
         offerSeen = false;
         stopped = true;
+        autoReconnectAttempts.set(0);
+        cancelAutoReconnect();
         dialGeneration.incrementAndGet();
         helloGeneration.incrementAndGet();
         cancelActiveDial(true);
@@ -593,16 +645,10 @@ public final class ClientVoiceNegotiator {
     }
 
     private static UUID getPlayerUuid() {
-        try {
-            if (Minecraft.getInstance().player != null) {
-                UUID uuid = Minecraft.getInstance().player.getUUID();
-                if (uuid != null) return uuid;
-            }
-        } catch (Throwable ignored) {}
-        try {
-            UUID uuid = Minecraft.getInstance().getUser().getProfileId();
-            if (uuid != null) return uuid;
-        } catch (Throwable ignored) {}
+        UUID resolved = Mirror.getClientUserUuid();
+        if (resolved != null) {
+            return resolved;
+        }
         try {
             String name = Minecraft.getInstance().getUser().getName();
             return UUID.nameUUIDFromBytes(("OfflinePlayer:" + name).getBytes(StandardCharsets.UTF_8));

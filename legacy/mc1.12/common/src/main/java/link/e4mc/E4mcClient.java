@@ -6,6 +6,10 @@ import io.netty.channel.EventLoopGroup;
 import link.e4all.dialtone.DialtoneAmbientSession;
 import link.e4all.dialtone.DialtoneRelayMap;
 import link.e4all.natives.DesktopNatives;
+import link.e4all.voice.ClientVoiceNegotiator;
+import link.e4all.voice.HostVoiceNegotiator;
+import link.e4all.voice.VoiceConnectionManager;
+import link.e4all.voice.VoiceEndpointStack;
 import link.e4mc.command.CommandE4mc;
 import link.e4mc.platform.Services;
 import link.e4mc.session.CloudflaredHostSession;
@@ -34,6 +38,7 @@ public class E4mcClient {
     public static final String MOD_ID = "e4all_legacy";
 
     public static volatile E4mcSession session;
+    public static volatile MinecraftServer activeServer;
     public static final Object SESSION_LOCK = new Object();
     public static volatile int localRelayPort;
     public static final TaggedLogger LOGGER = Logger.tag(MOD_ID);
@@ -72,6 +77,10 @@ public class E4mcClient {
                     session = null;
                 }
             }
+            HostVoiceNegotiator.INSTANCE.stop();
+            VoiceConnectionManager.INSTANCE.closeAll();
+            ClientVoiceNegotiator.INSTANCE.stop();
+            VoiceEndpointStack.INSTANCE.stop();
             DialtoneAmbientSession.INSTANCE.stop();
             cleanupClientProxies();
         }, "e4all-legacy-shutdown-hook"));
@@ -138,6 +147,7 @@ public class E4mcClient {
             }
             if (server != null) {
                 lastOwnerServer = server;
+                activeServer = server;
             }
 
             E4mcSession existing = session;
@@ -181,6 +191,11 @@ public class E4mcClient {
                     s.stop();
                 }
             }
+        }
+        try {
+            HostVoiceNegotiator.INSTANCE.stop();
+            VoiceConnectionManager.INSTANCE.closeAll();
+        } catch (Throwable ignored) {
         }
     }
 

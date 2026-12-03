@@ -44,6 +44,7 @@ public abstract class ServerConnectionListenerMixin {
 
     @Inject(method = "startTcpServerListener", at = @At("HEAD"))
     public void startTcpServerListener(InetAddress address, int port, CallbackInfo ci) throws IOException {
+        E4mcClient.activeServer = this.server;
         if (!Config.INSTANCE.hostEnabled.value()) {
             return;
         }

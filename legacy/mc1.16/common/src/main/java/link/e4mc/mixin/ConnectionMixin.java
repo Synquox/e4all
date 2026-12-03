@@ -15,6 +15,8 @@ import link.e4all.dialtone.DialtoneChannel;
 import link.e4all.dialtone.DialtoneConnectHelper;
 import link.e4all.dialtone.DialtoneTicketResolver;
 import link.e4all.natives.DesktopNatives;
+import link.e4all.voice.Mc116VoiceBridge;
+import link.e4all.voice.VoiceBridge;
 import link.e4mc.E4mcClient;
 import net.minecraft.network.Connection;
 import net.minecraft.network.chat.Component;
@@ -85,9 +87,10 @@ public abstract class ConnectionMixin extends SimpleChannelInboundHandler<Packet
     private static void e4all$capturePendingTarget(InetAddress address, int port, boolean useNativeTransport, CallbackInfoReturnable<Connection> cir) {
         DialtoneTicketResolver.PendingTarget target = DialtoneTicketResolver.consumePendingTarget();
         e4mc$pendingTarget.set(target);
+        VoiceBridge.setPendingDialtoneTicket(target != null ? target.ticket : null);
     }
 
-    @Inject(method = "<init>", at = @At("TAIL"))
+    @Inject(method = "<init>", at = @At("RETURN"))
     private void e4all$captureConnectionInstance(PacketFlow receiving, CallbackInfo ci) {
         if (e4mc$pendingTarget.get() != null) {
             e4mc$connectingConnection.set((Connection) (Object) this);
@@ -218,6 +221,15 @@ public abstract class ConnectionMixin extends SimpleChannelInboundHandler<Packet
         if (channel instanceof DialtoneChannel && packet instanceof ClientboundLoginCompressionPacket) {
             E4mcClient.LOGGER.info("e4all: suppressed login compression packet for Dialtone connection");
             ci.cancel();
+        }
+    }
+
+    @Inject(method = "disconnect", at = @At("HEAD"))
+    private void e4all$cleanupVoiceOnDisconnect(Component reason, CallbackInfo ci) {
+        try {
+            Mc116VoiceBridge.onClientDisconnect(this);
+        } catch (Throwable t) {
+            E4mcClient.LOGGER.debug(t, "e4all voice: client voice cleanup failed");
         }
     }
 

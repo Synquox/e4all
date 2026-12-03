@@ -176,7 +176,7 @@ public class ServerNameResolverMixin {
     }
 
     @Unique
-    public static String e4all$normalizeShortCode(String host) {
+    private static String e4all$normalizeShortCode(String host) {
         if (host == null || host.indexOf('.') >= 0 || host.indexOf(':') >= 0) {
             return null;
         }

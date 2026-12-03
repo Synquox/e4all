@@ -235,9 +235,9 @@ public final class VoiceControl {
             if (VoiceControlPayload.sendServerboundFabric(data)) {
                 return;
             }
-            var conn = net.minecraft.client.Minecraft.getInstance().getConnection();
+            Connection conn = Mirror.getClientConnection();
             if (conn == null) return;
-            PacketHelper.sendServerbound(conn.getConnection(), VoiceControlPayload.channel(), data);
+            PacketHelper.sendServerbound(conn, VoiceControlPayload.channel(), data);
         } catch (Throwable t) {
             E4allClient.LOGGER.warn("e4all voice: failed to send voice control to server", t);
         }

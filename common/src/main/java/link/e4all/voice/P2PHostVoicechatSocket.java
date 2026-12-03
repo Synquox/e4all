@@ -39,7 +39,7 @@ public final class P2PHostVoicechatSocket implements VoicechatSocket, VoiceConne
 
         InetAddress bind;
         try {
-            bind = bindAddress.isEmpty() ? null : InetAddress.getByName(bindAddress);
+            bind = (bindAddress == null || bindAddress.isEmpty()) ? null : InetAddress.getByName(bindAddress);
         } catch (IOException e) {
             E4allClient.LOGGER.warn("[e4all-vc#{}] Failed to parse bind IP '{}'; using wildcard", instanceId, bindAddress, e);
             bind = null;

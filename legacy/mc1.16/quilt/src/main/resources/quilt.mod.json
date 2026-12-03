@@ -21,7 +21,8 @@
     },
     "intermediate_mappings": "net.fabricmc:intermediary",
     "entrypoints": {
-      "init": "link.e4mc.E4mcClientQuilt"
+      "init": "link.e4mc.E4mcClientQuilt",
+      "voicechat": "link.e4all.voice.E4allVoicechatPlugin"
     },
     "depends": [
       {

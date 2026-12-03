@@ -28,7 +28,7 @@ public abstract class PlayerListMixin {
     @Shadow public abstract UserWhiteList getWhiteList();
     @Shadow public abstract MinecraftServer getServer();
 
-    @Inject(method = "<init>", at = @At("TAIL"), require = 0)
+    @Inject(method = "<init>", at = @At("RETURN"), require = 0)
     void injectListLoads(CallbackInfo ci) {
         if (Config.INSTANCE.restoreDedicatedCommands.value()) {
             try {
@@ -64,10 +64,16 @@ public abstract class PlayerListMixin {
     public void e4all$gateStartupLogins(SocketAddress socketAddress, @Coerce Object gameProfile, CallbackInfoReturnable<Component> cir) {
         if (cir.isCancelled()) return;
         MinecraftServer server = getServer();
-        if (socketAddress == null || socketAddress instanceof io.netty.channel.local.LocalAddress || Mirror.isSingleplayerOwnerObj(server, gameProfile)) {
-            return; // local/owner logins are fine
+        // Only local connections and the real host bypass the checks below. Anything that guesses
+        // from the online-player count would also exempt guests and skip vanilla's whitelist check.
+        if (socketAddress == null || socketAddress instanceof io.netty.channel.local.LocalAddress
+                || Mirror.isStrictSingleplayerOwner(server, gameProfile)) {
+            return;
         }
         if (server == null || server.isDedicatedServer()) return;
+
+        // The whitelist itself is enforced by vanilla further down canPlayerLogin; do not
+        // duplicate it here (the profile type and whitelist API change between versions).
 
         try {
             if (ServerStartupTracker.isStopping(server)) {
@@ -133,7 +139,7 @@ public abstract class PlayerListMixin {
             return;
         }
         try {
-            if (Mirror.isSingleplayerOwnerObj(getServer(), gameProfile)) {
+            if (Mirror.isStrictSingleplayerOwner(getServer(), gameProfile)) {
                 cir.setReturnValue(null);
             }
         } catch (Throwable ignored) {}
@@ -143,7 +149,7 @@ public abstract class PlayerListMixin {
     public void e4all$clearVoiceNegotiationOnLeave(@Coerce Object player, CallbackInfo ci) {
         try {
             if (player instanceof net.minecraft.server.level.ServerPlayer sp) {
-                link.e4all.voice.HostVoiceNegotiator.INSTANCE.clearPlayer(sp.getUUID());
+                link.e4all.voice.HostVoiceNegotiator.INSTANCE.clearPlayer(Mirror.getEntityUuid(sp));
             }
         } catch (Throwable ignored) {}
     }

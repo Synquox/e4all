@@ -102,7 +102,19 @@ public class E4allClient {
                                     server.execute(() -> Mirror.sendSuccessToSource(ctx.getSource(), Mirror.translatable("text.e4all_minecraft.doctor.start")));
                                     var diag = Doctor.doctor();
                                     LOGGER.info("e4all doctor report:\n{}", diag);
-                                    server.execute(() -> Mirror.sendSuccessToSource(ctx.getSource(), Mirror.literal(diag)));
+                                    server.execute(() -> {
+                                        Mirror.sendSuccessToSource(ctx.getSource(), Mirror.literal(diag));
+                                        try {
+                                            LOGGER.info("{}", buildStatusReport(server));
+                                        } catch (Throwable t) {
+                                            LOGGER.warn("e4all: failed to collect status for doctor log", t);
+                                        }
+                                        try {
+                                            LOGGER.info("{}", buildAllConnInfoReport(server));
+                                        } catch (Throwable t) {
+                                            LOGGER.warn("e4all: failed to collect conninfo for doctor log", t);
+                                        }
+                                    });
                                 }
                             }, "e4all_minecraft-doctor");
                             thread.setDaemon(true);
@@ -305,7 +317,7 @@ public class E4allClient {
             for (ServerPlayer player : players) {
                 Connection conn = resolveConnection(player);
                 String transport = classifyTransport(conn);
-                boolean hasVoice = VoiceConnectionManager.INSTANCE.hasStream(player.getUUID());
+                boolean hasVoice = VoiceConnectionManager.INSTANCE.hasStream(Mirror.getEntityUuid(player));
                 sb.append("\n    - ").append(player.getScoreboardName())
                         .append(": ").append(transport)
                         .append(" | voice=").append(hasVoice ? "P2P" : "none");

@@ -12,6 +12,8 @@ import link.e4all.DialtoneConnectionExtensions;
 import link.e4all.dialtone.DialtoneAmbientSession;
 import link.e4all.dialtone.DialtoneChannel;
 import link.e4all.dialtone.DialtoneTicketResolver;
+import link.e4all.voice.Mc112VoiceBridge;
+import link.e4all.voice.VoiceBridge;
 import link.e4mc.E4mcClient;
 import link.e4mc.dialtone.DialtoneMixinHelper;
 import net.minecraft.network.EnumPacketDirection;
@@ -79,10 +81,12 @@ public abstract class NetworkManagerMixin extends SimpleChannelInboundHandler<Pa
 
     @Inject(method = "createNetworkManagerAndConnect", at = @At("HEAD"))
     private static void e4all$capturePendingTarget(InetAddress address, int port, boolean useNativeTransport, CallbackInfoReturnable<NetworkManager> cir) {
-        e4mc$pendingTarget.set(DialtoneTicketResolver.consumePendingTarget());
+        DialtoneTicketResolver.PendingTarget target = DialtoneTicketResolver.consumePendingTarget();
+        e4mc$pendingTarget.set(target);
+        VoiceBridge.setPendingDialtoneTicket(target != null ? target.ticket : null);
     }
 
-    @Inject(method = "<init>", at = @At("TAIL"))
+    @Inject(method = "<init>", at = @At("RETURN"))
     private void e4all$captureConnectionInstance(EnumPacketDirection packetDirection, CallbackInfo ci) {
         if (e4mc$pendingTarget.get() != null) {
             e4mc$connectingConnection.set((NetworkManager) (Object) this);
@@ -191,6 +195,15 @@ public abstract class NetworkManagerMixin extends SimpleChannelInboundHandler<Pa
         if (channel instanceof DialtoneChannel && packet instanceof SPacketEnableCompression) {
             E4mcClient.LOGGER.info("e4all: suppressed login compression packet for Dialtone connection");
             ci.cancel();
+        }
+    }
+
+    @Inject(method = "closeChannel", at = @At("HEAD"))
+    private void e4all$cleanupVoiceOnDisconnect(ITextComponent reason, CallbackInfo ci) {
+        try {
+            Mc112VoiceBridge.onClientDisconnect(this);
+        } catch (Throwable t) {
+            E4mcClient.LOGGER.debug(t, "e4all voice: client voice cleanup failed");
         }
     }
 

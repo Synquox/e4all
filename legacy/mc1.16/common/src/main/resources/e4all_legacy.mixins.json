@@ -11,6 +11,8 @@
     "ServerConnectionListenerMixin",
     "ServerLoginPacketListenerImplMixin",
     "ServerboundKeyPacketMixin",
+    "ServerboundCustomPayloadPacketAccessor",
+    "ServerGamePacketListenerImplMixin",
     "ConnectionMixin",
     "CommandsMixin",
     "netty.NativeLibraryLoaderMixin"
@@ -22,7 +24,8 @@
     "ServerAddressMixin",
     "ConnectScreenThreadMixin",
     "ServerStatusPingerMixin",
-    "ClientHandshakePacketListenerImplMixin"
+    "ClientHandshakePacketListenerImplMixin",
+    "ClientPacketListenerMixin"
   ],
   "injectors": {
     "defaultRequire": 1

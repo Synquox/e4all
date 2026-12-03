@@ -60,7 +60,7 @@ It is a fork of **e4mc** with fixes and extra features: **offline account suppor
 | **Android** | ❌ | ✅ | Works on Android Java launchers like PojavLauncher. |
 | **ARM64 Desktop** | ❌ | ✅ | ARM64 (like Snapdragon) support on Windows, Linux and macOS. |
 | **Forge 1.18-26.4** | ❌ | ✅ | e4all supports Forge from 1.18.x up to 26.4; e4mc only supports Forge through 1.20.4. |
-| **Legacy Versions** | ❌ | ✅ (beta) | Java 8 builds for 1.8.9, 1.12.2 and 1.16.5. Online Mode + P2P only, no SVC yet. |
+| **Legacy Versions** | ❌ | ✅ | Java 8 builds for 1.8.9, 1.12.2 and 1.16.5. Online Mode, P2P and Simple Voice Chat all work. |
 | **Krypton Compatibility** | ❌ | ✅ | Krypton works if used with e4all, this was just an incompatibility before. |
 
 ---
@@ -69,13 +69,13 @@ It is a fork of **e4mc** with fixes and extra features: **offline account suppor
 
 | Loader | Supported Minecraft Versions | Status |
 | :--- | :--- | :---: |
-| **Fabric** | 1.18.x - 26.4-pre-2 | Supported |
-| **NeoForge** | 1.18.x - 26.4-pre-2 | Supported |
+| **Fabric** | 1.18.x - 26.4-pre-3 | Supported |
+| **NeoForge** | 1.18.x - 26.4-pre-3 | Supported |
 | **Forge** | 1.18.x - 26.4 | Supported |
-| **Legacy Forge / Fabric / Ornithe** | 1.8.9 and 1.12.2 | Beta |
-| **Legacy Forge / Fabric / Quilt** | 1.16.5 | Beta |
+| **Legacy Forge / Legacy Fabric / Ornithe** | 1.8.9 and 1.12.2 | Supported |
+| **Legacy Forge / Fabric / Quilt** | 1.16.5 | Supported |
 
-Legacy builds are in beta because they're new, they have the Online Mode toggle and P2P but no Simple Voice Chat yet.
+Legacy builds have the same stuff now: Online Mode toggle, P2P and Simple Voice Chat (both players need e4all and SVC installed).
 
 ### Device Compatibility
 - Works on PC and laptops just like e4mc. Android is also supported now, the mod detects your launcher and downloads the ARM64 natives on first launch. You just use the regular jar for everything, no more separate `-android` file.

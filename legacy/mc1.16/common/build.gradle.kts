@@ -37,6 +37,7 @@ dependencies {
     api(project(":shared"))
     shadowBundle(project(":shared"))
 
+    compileOnly("de.maxhenkel.voicechat:voicechat-api:2.5.31")
     compileOnly("org.spongepowered:mixin:0.7.11-SNAPSHOT")
 }
 

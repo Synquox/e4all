@@ -38,7 +38,7 @@ public final class DialtoneClientVoicechatSocket implements ClientVoicechatSocke
     private volatile long lastDropWarnMs = 0L;
 
     public DialtoneClientVoicechatSocket() {
-        this.queue = ClientVoiceNegotiator.INSTANCE.getOrCreateReceiveQueue();
+        this.queue = ClientVoiceNegotiator.INSTANCE.resetReceiveQueue();
         activeInstance.set(this);
     }
 

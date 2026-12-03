@@ -1,5 +1,6 @@
 # Changelog
 
+
 ## 2.5.5
 
 * Updated the Discord invite link in `fabric.mod.json`.
@@ -18,10 +19,13 @@
 * Removed the required Fabric API dependency on Fabric (command registration now works directly via mixin without Fabric API).
 * Fixed the "Online Mode" button appearing in the wrong place on some versions.
 * Fixed "Invalid Session" for offline players joining LAN worlds.
+* Legacy builds (1.8.9, 1.12.2 and 1.16.5) are out of beta now.
+* Added Simple Voice Chat support to legacy builds (alongside P2P and Offline Mode). Both players still need e4all and SVC installed.
+* Fixed guests bypassing the whitelist/ban list when the host was the only one in the world.
 
 ## 2.5.0
 
-* Java 8 legacy builds for 1.8.9, 1.12.2 and 1.16.5 (Forge, Fabric, Legacy Fabric, Ornithe, Quilt). These are in beta, no SVC yet.
+* Java 8 legacy builds for 1.8.9, 1.12.2 and 1.16.5 (Forge, Fabric, Legacy Fabric, Ornithe, Quilt). Were in beta at the time, now full releases with SVC.
 * GitHub issue templates for bug reports, feature requests and translations.
 
 ## 2.3.0

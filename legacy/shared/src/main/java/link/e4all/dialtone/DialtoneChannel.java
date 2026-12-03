@@ -10,6 +10,8 @@ import io.netty.channel.ChannelPromise;
 import io.netty.channel.DefaultChannelConfig;
 import io.netty.channel.EventLoop;
 import io.netty.util.internal.StringUtil;
+import link.e4all.natives.DesktopNatives;
+import link.e4all.voice.VoiceEndpointStack;
 import link.e4mc.iroh.Connection;
 import link.e4mc.iroh.Endpoint;
 import link.e4mc.iroh.NativeException;
@@ -411,7 +413,12 @@ public class DialtoneChannel extends AbstractChannel {
                 }
                 DialtoneAddress dialtoneAddress = (DialtoneAddress) remoteAddress;
                 targetAddress = dialtoneAddress;
-                Endpoint connectEndpoint = DialtoneAmbientSession.INSTANCE.getOrStart();
+                Endpoint connectEndpoint;
+                if (DialtoneAddress.VOICE_ALPN.equals(dialtoneAddress.alpn)) {
+                    connectEndpoint = VoiceEndpointStack.INSTANCE.getOrCreate();
+                } else {
+                    connectEndpoint = DialtoneAmbientSession.INSTANCE.getOrStart();
+                }
                 endpoint = connectEndpoint;
                 connectEndpoint
                         .connect(dialtoneAddress.actualAddress, dialtoneAddress.alpn.getBytes(StandardCharsets.UTF_8))

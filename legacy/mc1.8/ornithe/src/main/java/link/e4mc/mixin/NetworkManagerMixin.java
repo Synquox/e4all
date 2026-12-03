@@ -82,7 +82,7 @@ public abstract class NetworkManagerMixin extends SimpleChannelInboundHandler<Pa
         e4mc$pendingTarget.set(DialtoneTicketResolver.consumePendingTarget());
     }
 
-    @Inject(method = "<init>", at = @At("TAIL"))
+    @Inject(method = "<init>", at = @At("RETURN"))
     private void e4all$captureConnectionInstance(EnumPacketDirection packetDirection, CallbackInfo ci) {
         if (e4mc$pendingTarget.get() != null) {
             e4mc$connectingConnection.set((NetworkManager) (Object) this);

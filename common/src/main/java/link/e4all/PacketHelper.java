@@ -262,6 +262,36 @@ public final class PacketHelper {
         }
     }
 
+    private static final ClassValue<Method> SEND_PACKET_METHOD = new ClassValue<>() {
+        @Override
+        protected Method computeValue(Class<?> type) {
+            for (String name : new String[]{"send", "m_141995_", "m_9829_", "method_14364"}) {
+                try {
+                    Method m = type.getMethod(name, Packet.class);
+                    if (m.getReturnType() == void.class) {
+                        m.setAccessible(true);
+                        return m;
+                    }
+                } catch (Throwable ignored) {}
+            }
+            for (Method m : type.getMethods()) {
+                if (m.getReturnType() == void.class && m.getParameterCount() == 1
+                        && m.getParameterTypes()[0] == Packet.class) {
+                    m.setAccessible(true);
+                    return m;
+                }
+            }
+            for (Method m : type.getMethods()) {
+                if (m.getReturnType() == void.class && m.getParameterCount() == 1
+                        && m.getParameterTypes()[0].isAssignableFrom(Packet.class)) {
+                    m.setAccessible(true);
+                    return m;
+                }
+            }
+            return null;
+        }
+    };
+
     public static boolean sendPacket(Object connection, Packet<?> pkt) {
         if (connection == null || pkt == null) return false;
         try {
@@ -271,21 +301,23 @@ public final class PacketHelper {
             c.send(pkt);
             return true;
         }
-        if (connection instanceof net.minecraft.server.network.ServerGamePacketListenerImpl s) {
-            s.send(pkt);
-            return true;
-        }
         try {
-            for (Method m : connection.getClass().getMethods()) {
-                if (m.getReturnType() == void.class && m.getParameterCount() == 1
-                        && m.getParameterTypes()[0].isAssignableFrom(pkt.getClass())) {
-                    m.setAccessible(true);
-                    m.invoke(connection, pkt);
-                    return true;
-                }
+            Method m = SEND_PACKET_METHOD.get(connection.getClass());
+            if (m != null) {
+                m.invoke(connection, pkt);
+                return true;
             }
         } catch (Throwable t) {
             LOGGER.warn("e4all: packet send via {} failed", connection.getClass().getName(), t);
+        }
+        try {
+            Connection unwrapped = link.e4all.voice.VoiceControl.getConnectionFromListener(connection);
+            if (unwrapped != null) {
+                unwrapped.send(pkt);
+                return true;
+            }
+        } catch (Throwable t) {
+            LOGGER.warn("e4all: unwrapped connection send via {} failed", connection.getClass().getName(), t);
         }
         return false;
     }
@@ -456,7 +488,7 @@ public final class PacketHelper {
 
             if (ret == void.class && params.length == 1 && FriendlyByteBuf.class.isAssignableFrom(params[0])) {
                 if (finalData.length > 0 && args != null && args.length > 0)
-                    ((FriendlyByteBuf) args[0]).writeBytes(finalData);
+                    ((ByteBuf) args[0]).writeBytes(finalData);
                 return null;
             }
 
@@ -492,7 +524,7 @@ public final class PacketHelper {
             }
         }
         if (data != null && data.length > 0) {
-            buf.writeBytes(data);
+            ((ByteBuf) buf).writeBytes(data);
         }
     }
 }

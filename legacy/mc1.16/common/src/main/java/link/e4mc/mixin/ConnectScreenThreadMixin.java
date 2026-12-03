@@ -18,7 +18,7 @@ public class ConnectScreenThreadMixin {
     @Unique
     private int e4all$port = 25565;
 
-    @Inject(method = "<init>", at = @At("TAIL"))
+    @Inject(method = "<init>", at = @At("RETURN"))
     private void e4all$capturePort(ConnectScreen screen, String threadName, String hostname, int port, CallbackInfo ci) {
         this.e4all$port = port;
     }

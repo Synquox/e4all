@@ -66,7 +66,7 @@ public final class HostVoiceNegotiator {
         if (player == null || isLocalHostPlayer(player)) {
             return false;
         }
-        clearPlayer(player.getUUID());
+        clearPlayer(link.e4all.Mirror.getEntityUuid(player));
         if (VoiceBridge.hasSvc()) {
             ensureVoiceEndpointAsync();
         }
@@ -80,7 +80,7 @@ public final class HostVoiceNegotiator {
         try {
             for (ServerPlayer player : server.getPlayerList().getPlayers()) {
                 if (isLocalHostPlayer(player)) continue;
-                clearPlayer(player.getUUID());
+                clearPlayer(link.e4all.Mirror.getEntityUuid(player));
                 VoiceControl.sendToPlayer(player, VoiceControl.encodeRetryRequest());
                 count++;
             }

@@ -10,12 +10,14 @@ java {
 
 repositories {
     mavenCentral()
+    maven("https://maven.maxhenkel.de/repository/public")
 }
 
 dependencies {
     compileOnly("io.netty:netty-all:4.0.23.Final")
     compileOnly("com.google.code.gson:gson:2.8.0")
     compileOnly("org.tinylog:tinylog-api:2.7.0")
+    compileOnly("de.maxhenkel.voicechat:voicechat-api:2.5.31")
     api("dev.dirs:directories:26")
 }
 

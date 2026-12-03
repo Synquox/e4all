@@ -296,9 +296,11 @@ public abstract class ConnectionMixin implements DialtoneConnectionExtensions {
 
     @Inject(method = {"connect", "connectToServer", "m_290025_", "m_129493_"}, at = @At("RETURN"), require = 0)
     private static void e4all$cleanupSmuggledAddress(CallbackInfoReturnable<?> cir) {
-        if (e4mc$smuggledDialtoneAddress.get() != null
-                && cir != null && cir.getReturnValue() instanceof Connection conn) {
-            E4allTunnels.register(conn);
+        if (cir != null && cir.getReturnValue() instanceof Connection conn) {
+            if (e4mc$smuggledDialtoneAddress.get() != null) {
+                E4allTunnels.register(conn);
+            }
+            e4all$onConnectReturn(conn);
         }
         e4all$cleanupThreadLocals();
     }
@@ -376,11 +378,12 @@ public abstract class ConnectionMixin implements DialtoneConnectionExtensions {
         }
     }
 
-    @Inject(method = {"send(Lnet/minecraft/network/protocol/Packet;Lio/netty/channel/ChannelFutureListener;)V", "send(Lnet/minecraft/network/protocol/Packet;Lnet/minecraft/network/PacketSendListener;)V", "m_243124_"},
+    @Inject(method = {"send(Lnet/minecraft/network/protocol/Packet;Lio/netty/channel/ChannelFutureListener;)V", "send(Lnet/minecraft/network/protocol/Packet;Lnet/minecraft/network/PacketSendListener;)V", "m_243124_", "m_129514_"},
             at = @At("HEAD"), cancellable = true, require = 0)
     private void e4all$suppressDialtoneCompressionPacketWithListener(Packet<?> packet,
                                                                     @Coerce Object listener,
                                                                     CallbackInfo ci) {
+        LegacyPayloadBridge.install((Connection) (Object) this);
         if (e4all$shouldSuppressDialtoneCompressionPacket(packet)) {
             ci.cancel();
         }
@@ -390,6 +393,7 @@ public abstract class ConnectionMixin implements DialtoneConnectionExtensions {
     private void e4all$suppressDialtoneCompressionPacketWithListener(Packet<?> packet,
                                                                     ChannelFutureListener listener,
                                                                     CallbackInfo ci) {
+        LegacyPayloadBridge.install((Connection) (Object) this);
         if (e4all$shouldSuppressDialtoneCompressionPacket(packet)) {
             ci.cancel();
         }

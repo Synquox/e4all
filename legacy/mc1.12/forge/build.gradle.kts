@@ -31,6 +31,7 @@ loom {
     forge {
         pack200Provider.set(dev.architectury.pack200.java.Pack200Adapter())
         mixinConfig("${modId}.mixins.json")
+        mixinConfig("${modId}.forge.mixins.json")
     }
 
     mixin {
@@ -45,6 +46,8 @@ dependencies {
 
     implementation(project(":common", configuration = "noRemap"))
     shadowBundle(project(":common", configuration = "noRemap"))
+
+    compileOnly("de.maxhenkel.voicechat:voicechat-api:2.5.31")
 
     implementation("org.spongepowered:mixin:0.8.5-SNAPSHOT") {
         isTransitive = false
@@ -64,7 +67,7 @@ tasks.withType(org.gradle.jvm.tasks.Jar::class) {
         this["FMLCorePluginContainsFMLMod"] = "true"
         this["ForceLoadAsMod"] = "true"
         this["TweakClass"] = "org.spongepowered.asm.launch.MixinTweaker"
-        this["MixinConfigs"] = "${modId}.mixins.json"
+        this["MixinConfigs"] = "${modId}.mixins.json,${modId}.forge.mixins.json"
     }
 }
 

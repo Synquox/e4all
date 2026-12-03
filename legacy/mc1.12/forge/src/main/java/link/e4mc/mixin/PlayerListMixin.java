@@ -1,7 +1,10 @@
 package link.e4mc.mixin;
 
 import com.mojang.authlib.GameProfile;
+import link.e4all.voice.HostVoiceNegotiator;
 import link.e4mc.Config;
+import link.e4mc.E4mcClient;
+import net.minecraft.entity.player.EntityPlayerMP;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.management.PlayerList;
 import net.minecraft.server.management.UserListBans;
@@ -29,6 +32,18 @@ public abstract class PlayerListMixin {
     public void allowOwnerLogin(GameProfile profile, CallbackInfoReturnable<Boolean> cir) {
         if (this.getServerInstance().getServerOwner().equals(profile.getName())) {
             cir.setReturnValue(true);
+        }
+    }
+
+    @Inject(method = "<init>", at = @At("RETURN"))
+    public void e4all$captureServerInstance(MinecraftServer server, CallbackInfo ci) {
+        E4mcClient.activeServer = this.getServerInstance();
+    }
+
+    @Inject(method = "playerLoggedOut", at = @At("HEAD"))
+    public void e4all$clearVoiceNegotiationOnLeave(EntityPlayerMP playerIn, CallbackInfo ci) {
+        if (playerIn != null) {
+            HostVoiceNegotiator.INSTANCE.clearPlayer(playerIn.getUniqueID());
         }
     }
 }

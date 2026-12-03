@@ -18,7 +18,7 @@ public class GuiConnectingThreadMixin {
     @Unique
     private int e4all$port = 25565;
 
-    @Inject(method = "<init>", at = @At("TAIL"))
+    @Inject(method = "<init>", at = @At("RETURN"))
     private void e4all$capturePort(GuiConnecting screen, String threadName, String hostname, int port, CallbackInfo ci) {
         this.e4all$port = port;
     }

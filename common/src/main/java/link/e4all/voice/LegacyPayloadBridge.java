@@ -187,16 +187,7 @@ public final class LegacyPayloadBridge {
     }
 
     private static byte[] dataOf(Object packet) {
-        for (Method m : packet.getClass().getMethods()) {
-            if (m.getParameterCount() != 0) continue;
-            Class<?> ret = m.getReturnType();
-            if (!ByteBuf.class.isAssignableFrom(ret) && ret != byte[].class) continue;
-            try {
-                m.setAccessible(true);
-                byte[] data = asBytes(m.invoke(packet));
-                if (data != null) return data;
-            } catch (Throwable ignored) {}
-        }
+        // Read fields first so 1.18-1.20.1 ClientboundCustomPayloadPacket.getData() does not allocate a copy
         Class<?> c = packet.getClass();
         while (c != null && c != Object.class) {
             for (Field f : c.getDeclaredFields()) {
@@ -209,6 +200,16 @@ public final class LegacyPayloadBridge {
                 } catch (Throwable ignored) {}
             }
             c = c.getSuperclass();
+        }
+        for (Method m : packet.getClass().getMethods()) {
+            if (m.getParameterCount() != 0) continue;
+            Class<?> ret = m.getReturnType();
+            if (!ByteBuf.class.isAssignableFrom(ret) && ret != byte[].class) continue;
+            try {
+                m.setAccessible(true);
+                byte[] data = asBytes(m.invoke(packet));
+                if (data != null) return data;
+            } catch (Throwable ignored) {}
         }
         return null;
     }

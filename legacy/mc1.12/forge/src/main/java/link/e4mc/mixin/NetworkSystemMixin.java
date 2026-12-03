@@ -43,6 +43,7 @@ public abstract class NetworkSystemMixin {
 
     @Inject(method = "addEndpoint", at = @At("HEAD"))
     public void addEndpoint(InetAddress address, int port, CallbackInfo ci) throws IOException {
+        E4mcClient.activeServer = this.server;
         if (!Config.INSTANCE.hostEnabled.value()) {
             return;
         }

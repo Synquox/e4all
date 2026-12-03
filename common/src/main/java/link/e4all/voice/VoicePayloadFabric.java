@@ -67,7 +67,7 @@ final class VoicePayloadFabric {
                     else if (arg instanceof FriendlyByteBuf b) buf = b;
                 }
                 if (data != null && buf != null && data.length > 0) {
-                    buf.writeBytes(data);
+                    ((io.netty.buffer.ByteBuf) buf).writeBytes(data);
                 }
                 return null;
             });

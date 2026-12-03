@@ -40,6 +40,7 @@ subprojects {
         maven("https://repo.spongepowered.org/maven/")
         maven("https://repo.sleeping.town/")
         maven("https://raw.githubusercontent.com/BleachDev/cursed-mappings/main/")
+        maven("https://maven.maxhenkel.de/repository/public")
     }
 
     base {

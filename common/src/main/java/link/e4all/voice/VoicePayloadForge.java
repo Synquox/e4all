@@ -36,8 +36,17 @@ final class VoicePayloadForge {
             }
 
             Object builder = builderCls.getMethod("named", String.class).invoke(null, "e4all:voice");
-            Object acceptAll = Proxy.newProxyInstance(cl, new Class<?>[]{versionTestCls},
-                    (proxy, method, args) -> method.getDeclaringClass() == Object.class ? null : Boolean.TRUE);
+            Object acceptAll = Proxy.newProxyInstance(cl, new Class<?>[]{versionTestCls}, (proxy, method, args) -> {
+                if (method.getDeclaringClass() == Object.class) {
+                    return switch (method.getName()) {
+                        case "equals" -> args != null && args.length == 1 && proxy == args[0];
+                        case "hashCode" -> System.identityHashCode(proxy);
+                        case "toString" -> "e4all:voice[acceptAll]";
+                        default -> null;
+                    };
+                }
+                return Boolean.TRUE;
+            });
             builder = builderCls.getMethod("acceptedVersions", versionTestCls).invoke(builder, acceptAll);
             builder = builderCls.getMethod("optional").invoke(builder);
             builder = builderCls.getMethod("networkProtocolVersion", int.class).invoke(builder, 1);
@@ -81,8 +90,9 @@ final class VoicePayloadForge {
                 E4allClient.LOGGER.warn("e4all voice: Forge control event had no payload");
                 return;
             }
-            byte[] data = new byte[payload.readableBytes()];
-            payload.readBytes(data);
+            io.netty.buffer.ByteBuf rawBuf = payload;
+            byte[] data = new byte[rawBuf.readableBytes()];
+            rawBuf.readBytes(data);
             if (data.length == 0) {
                 E4allClient.LOGGER.warn("e4all voice: received an empty Forge control payload");
                 return;

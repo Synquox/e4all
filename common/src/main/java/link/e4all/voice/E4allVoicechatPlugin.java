@@ -97,9 +97,10 @@ public final class E4allVoicechatPlugin implements VoicechatPlugin {
             if (VoiceBridge.hasPendingDialtoneTicket()) {
                 return true;
             }
-            return mc.getConnection() != null
-                    && mc.getConnection().getConnection() != null
-                    && mc.getConnection().getConnection().getRemoteAddress() instanceof link.e4all.dialtone.DialtoneAddress;
+            net.minecraft.network.Connection clientConn = Mirror.getClientConnection();
+            return clientConn != null
+                    && (link.e4all.E4allTunnels.isTunnel(clientConn)
+                    || clientConn.getRemoteAddress() instanceof link.e4all.dialtone.DialtoneAddress);
         } catch (Throwable t) {
             E4allClient.LOGGER.debug("e4all voice: could not evaluate voice negotiation conditions", t);
             return false;

@@ -19,6 +19,9 @@
   "entrypoints": {
     "main": [
       "link.e4mc.E4mcClientFabric"
+    ],
+    "voicechat": [
+      "link.e4all.voice.E4allVoicechatPlugin"
     ]
   },
   "mixins": [

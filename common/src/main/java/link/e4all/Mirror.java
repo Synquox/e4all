@@ -577,26 +577,69 @@ public final class Mirror {
         if (maybeProfile instanceof ServerPlayer sp && isRemotePlayerConnection(sp)) {
             return false;
         }
-        UUID targetId = getProfileId(maybeProfile);
-        String targetName = getProfileName(maybeProfile);
+        if (isSingleplayerOwnerIdentity(server, maybeProfile)) return true;
+        // Legacy heuristic: with only the host online, a login profile is almost certainly theirs.
+        // Login gating must NOT use this, or guests bypass the whitelist while the host is alone.
+        try {
+            if (server.getPlayerList() != null && server.getPlayerList().getPlayerCount() <= 1) return true;
+        } catch (Throwable ignored) {}
+        return false;
+    }
+
+    /**
+     * Identity-only host check, safe for login gating: a remote guest is never mistaken for the
+     * host just because the host is the only player currently in the world. Handles GameProfile
+     * (1.18-26.2) and NameAndId (26.3+) without compile-time coupling to either type.
+     */
+    public static boolean isStrictSingleplayerOwner(MinecraftServer server, Object maybeProfile) {
+        if (server == null || maybeProfile == null || server.isDedicatedServer()) return false;
+        if (maybeProfile instanceof ServerPlayer sp && isRemotePlayerConnection(sp)) return false;
+        return isSingleplayerOwnerIdentity(server, maybeProfile);
+    }
+
+    private static Object getSingleplayerProfile(MinecraftServer server) {
+        try {
+            Method m = server.getClass().getMethod("getSingleplayerProfile");
+            if (m.getParameterCount() == 0) return m.invoke(server);
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    private static boolean isSingleplayerOwnerIdentity(MinecraftServer server, Object profile) {
+        UUID targetId = getProfileId(profile);
+        String targetName = getProfileName(profile);
 
         try {
             Minecraft mc = (Minecraft) getMinecraft();
             if (mc != null && mc.getUser() != null) {
-                if (targetId != null && targetId.equals(mc.getUser().getProfileId())) return true;
+                UUID userId = getProfileId(mc.getUser());
+                if (targetId != null && targetId.equals(userId)) return true;
                 if (targetName != null && targetName.equalsIgnoreCase(mc.getUser().getName())) return true;
             }
         } catch (Throwable ignored) {}
+
+        // The profile the integrated server was created with (GameProfile on all supported versions).
         try {
-            if (maybeProfile instanceof GameProfile gp && server.isSingleplayerOwner(gp)) return true;
+            Object singleplayerProfile = getSingleplayerProfile(server);
+            UUID ownerId = getProfileId(singleplayerProfile);
+            String ownerName = getProfileName(singleplayerProfile);
+            if (targetId != null && targetId.equals(ownerId)) return true;
+            if (targetName != null && ownerName != null && targetName.equalsIgnoreCase(ownerName)) return true;
         } catch (Throwable ignored) {}
+
+        // MinecraftServer.isSingleplayerOwner(GameProfile) on older versions, (NameAndId) on 26.3+.
+        try {
+            for (Method m : server.getClass().getMethods()) {
+                if (!m.getName().equals("isSingleplayerOwner") || m.getParameterCount() != 1) continue;
+                if (!m.getParameterTypes()[0].isInstance(profile)) continue;
+                if (Boolean.TRUE.equals(m.invoke(server, profile))) return true;
+            }
+        } catch (Throwable ignored) {}
+
         try {
             Method m = server.getClass().getMethod("getSingleplayerName");
             Object res = m.invoke(server);
             if (res instanceof String s && !s.isEmpty() && targetName != null && targetName.equalsIgnoreCase(s)) return true;
-        } catch (Throwable ignored) {}
-        try {
-            if (!server.isDedicatedServer() && server.getPlayerList() != null && server.getPlayerList().getPlayerCount() <= 1) return true;
         } catch (Throwable ignored) {}
         return false;
     }
@@ -605,11 +648,84 @@ public final class Mirror {
         if (profile == null) return null;
         if (profile instanceof UUID uuid) return uuid;
         if (profile instanceof GameProfile gp) return gp.getId();
-        if (profile instanceof ServerPlayer sp) return sp.getUUID();
+        if (profile instanceof net.minecraft.world.entity.Entity entity) {
+            return getEntityUuid(entity);
+        }
+        for (String methodName : new String[]{"getId", "id", "getUUID", "uuid", "getProfileId", "m_20148_", "m_142081_", "m_240411_", "method_5667", "method_44717"}) {
+            try {
+                Method m = profile.getClass().getMethod(methodName);
+                if (m.getParameterCount() != 0 || m.getReturnType() != UUID.class) continue;
+                Object res = m.invoke(profile);
+                if (res instanceof UUID u) return u;
+            } catch (Throwable ignored) {}
+        }
+        for (String gpMethod : new String[]{"getGameProfile", "m_92548_", "m_36316_", "method_1677", "method_7334"}) {
+            try {
+                Method m = profile.getClass().getMethod(gpMethod);
+                if (m.getParameterCount() != 0) continue;
+                Object gp = m.invoke(profile);
+                if (gp != null && gp != profile) {
+                    UUID id = getProfileId(gp);
+                    if (id != null) return id;
+                }
+            } catch (Throwable ignored) {}
+        }
+        return null;
+    }
+
+    /**
+     * Resolves an entity's UUID safely across 1.18.2 (SRG m_142081_) and 1.19+ (SRG m_20148_).
+     */
+    public static UUID getEntityUuid(net.minecraft.world.entity.Entity entity) {
+        if (entity == null) return null;
         try {
-            Method m = profile.getClass().getMethod("getId");
-            Object res = m.invoke(profile);
-            if (res instanceof UUID u) return u;
+            return entity.getUUID();
+        } catch (NoSuchMethodError ignored) {
+        } catch (Throwable ignored) {}
+        for (String methodName : new String[]{"getUUID", "m_20148_", "m_142081_", "method_5667"}) {
+            try {
+                Method m = entity.getClass().getMethod(methodName);
+                if (m.getParameterCount() == 0 && m.getReturnType() == UUID.class) {
+                    Object res = m.invoke(entity);
+                    if (res instanceof UUID u) return u;
+                }
+            } catch (Throwable ignored) {}
+        }
+        for (String gpMethod : new String[]{"getGameProfile", "m_36316_", "method_7334"}) {
+            try {
+                Method m = entity.getClass().getMethod(gpMethod);
+                if (m.getParameterCount() == 0) {
+                    Object gp = m.invoke(entity);
+                    if (gp instanceof GameProfile profile) {
+                        return profile.getId();
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
+        return null;
+    }
+
+    /**
+     * Resolves the local client user's profile UUID safely across 1.18.2 (User.getGameProfile) and 1.19+ (User.getProfileId).
+     */
+    public static UUID getClientUserUuid() {
+        try {
+            Minecraft mc = (Minecraft) getMinecraft();
+            if (mc == null) return null;
+            if (mc.player != null) {
+                UUID playerUuid = getEntityUuid(mc.player);
+                if (playerUuid != null) return playerUuid;
+            }
+            Object user = mc.getUser();
+            if (user != null) {
+                try {
+                    UUID id = ((net.minecraft.client.User) user).getProfileId();
+                    if (id != null) return id;
+                } catch (NoSuchMethodError ignored) {
+                } catch (Throwable ignored) {}
+                UUID fallback = getProfileId(user);
+                if (fallback != null) return fallback;
+            }
         } catch (Throwable ignored) {}
         return null;
     }
@@ -619,11 +735,14 @@ public final class Mirror {
         if (profile instanceof String s) return s;
         if (profile instanceof GameProfile gp) return gp.getName();
         if (profile instanceof ServerPlayer sp) return sp.getScoreboardName();
-        try {
-            Method m = profile.getClass().getMethod("getName");
-            Object res = m.invoke(profile);
-            if (res instanceof String s) return s;
-        } catch (Throwable ignored) {}
+        for (String methodName : new String[]{"getName", "name", "getScoreboardName"}) {
+            try {
+                Method m = profile.getClass().getMethod(methodName);
+                if (m.getParameterCount() != 0 || m.getReturnType() != String.class) continue;
+                Object res = m.invoke(profile);
+                if (res instanceof String s) return s;
+            } catch (Throwable ignored) {}
+        }
         return null;
     }
 
@@ -679,7 +798,15 @@ public final class Mirror {
     public static Connection getClientConnection() {
         try {
             Minecraft mc = (Minecraft) getMinecraft();
-            if (mc != null && mc.getConnection() != null) return mc.getConnection().getConnection();
+            if (mc == null) return null;
+            var listener = mc.getConnection();
+            if (listener == null) return null;
+            try {
+                return listener.getConnection();
+            } catch (NoSuchMethodError ignored) {
+                // ClientPacketListener.getConnection() was added in 1.19.4; read the Connection field on 1.18-1.19.3
+                return link.e4all.voice.VoiceControl.getConnectionFromListener(listener);
+            }
         } catch (Throwable ignored) {}
         return null;
     }

@@ -2,6 +2,7 @@ package link.e4all.dialtone;
 
 import io.netty.channel.AbstractServerChannel;
 import io.netty.channel.ChannelConfig;
+import io.netty.channel.ChannelOption;
 import io.netty.channel.DefaultChannelConfig;
 import io.netty.channel.EventLoop;
 import link.e4all.natives.DesktopNatives;
@@ -16,11 +17,31 @@ import java.nio.charset.StandardCharsets;
 
 public class DialtoneServerChannel extends AbstractServerChannel {
     private static final TaggedLogger LOGGER = Logger.tag("e4all_legacy");
+    public static final ChannelOption<Boolean> VOICE_MODE = ChannelOption.valueOf("e4all:voice_mode");
 
-    private final ChannelConfig config = new DefaultChannelConfig(this);
+    private final ChannelConfig config = new DefaultChannelConfig(this) {
+        @Override
+        public <T> boolean setOption(ChannelOption<T> option, T value) {
+            if (option == VOICE_MODE) {
+                voiceMode = Boolean.TRUE.equals(value);
+                return true;
+            }
+            return super.setOption(option, value);
+        }
+
+        @Override
+        @SuppressWarnings("unchecked")
+        public <T> T getOption(ChannelOption<T> option) {
+            if (option == VOICE_MODE) {
+                return (T) Boolean.valueOf(voiceMode);
+            }
+            return super.getOption(option);
+        }
+    };
     Endpoint endpoint;
     Thread dispatcher;
     volatile boolean closed = false;
+    boolean voiceMode = false;
 
     @Override
     protected boolean isCompatible(EventLoop loop) {
@@ -29,7 +50,7 @@ public class DialtoneServerChannel extends AbstractServerChannel {
 
     @Override
     protected SocketAddress localAddress0() {
-        return endpoint != null ? new DialtoneAddress(endpoint.address(), DialtoneAddress.GAME_ALPN) : null;
+        return endpoint != null ? new DialtoneAddress(endpoint.address(), voiceMode ? DialtoneAddress.VOICE_ALPN : DialtoneAddress.GAME_ALPN) : null;
     }
 
     public Endpoint getEndpoint() {
@@ -41,6 +62,9 @@ public class DialtoneServerChannel extends AbstractServerChannel {
         if (!DesktopNatives.ensureIrohLoaded()) {
             throw new UnsupportedOperationException("e4all desktop native is unavailable: " + DesktopNatives.lastError());
         }
+        if (config.getOption(VOICE_MODE) != null) {
+            voiceMode = Boolean.TRUE.equals(config.getOption(VOICE_MODE));
+        }
         String[] relayMap;
         try {
             relayMap = DialtoneRelayMap.getRelayMap();
@@ -48,9 +72,13 @@ public class DialtoneServerChannel extends AbstractServerChannel {
             LOGGER.warn(t, "e4all: failed to fetch relay map, using default relay list");
             relayMap = DialtoneRelayMap.getDefaultRelayMap();
         }
+        String alpn = voiceMode ? DialtoneAddress.VOICE_ALPN : DialtoneAddress.GAME_ALPN;
         this.endpoint = new Endpoint(
-                new byte[][]{DialtoneAddress.GAME_ALPN.getBytes(StandardCharsets.UTF_8)},
+                new byte[][]{alpn.getBytes(StandardCharsets.UTF_8)},
                 relayMap);
+        if (voiceMode) {
+            LOGGER.info("e4all voice: voice endpoint bound (ALPN: {})", alpn);
+        }
         this.dispatcher = new Thread(() -> {
             while (!closed && endpoint != null) {
                 try {
@@ -78,13 +106,14 @@ public class DialtoneServerChannel extends AbstractServerChannel {
         this.dispatcher.setDaemon(true);
         this.dispatcher.start();
 
+        final String activeAlpn = alpn;
         endpoint.watchAddress(new Resolvable<String>() {
             @Override
             public void resolve(String addr) {
                 if (addr != null && !closed) {
                     LOGGER.info("got new session ticket (length={})", addr.length());
                     eventLoop().execute(() -> pipeline().fireUserEventTriggered(
-                            new DialtoneAddress(addr, DialtoneAddress.GAME_ALPN)));
+                            new DialtoneAddress(addr, activeAlpn)));
                 }
             }
 

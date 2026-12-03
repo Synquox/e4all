@@ -6,5 +6,25 @@ text.e4mc_minecraft.clickToStop= (Click here to stop)
 text.e4all_minecraft.error=An error occurred in e4all
 text.e4mc_minecraft.cloudflaredWarning=Note: Connecting players must have this mod installed to join cloudflared:// addresses!
 
-commands.e4mc.usage=Usage: /e4all <offline|stop|restart|conninfo|doctor>
+text.e4all_minecraft.voice.connected=§a[e4all voice]§r Voice connected via %s (%dms ping)
+text.e4all_minecraft.voice.negotiating=§e[e4all voice]§r Connecting voice chat...
+text.e4all_minecraft.voice.retrying=§e[e4all voice]§r Retrying P2P voice chat negotiation...
+text.e4all_minecraft.voice.retryHost=§e[e4all voice]§r Checked host voice endpoint and asked connected guests to re-negotiate voice.
+text.e4all_minecraft.voice.endpointLost=§c[e4all voice]§r Voice connection lost. Rejoining may fix it.
+text.e4all_minecraft.voice.usage=Usage: /e4all voice retry [player]
+text.e4all_minecraft.voice.retryNoGuests=§e[e4all voice]§r No remote guests connected to retry voice negotiation.
+text.e4all_minecraft.voice.retryLocalSkipped=§e[e4all voice]§r Voice chat P2P only runs for remote guests, not the local host.
+text.e4all_minecraft.voice.fail.peerLacksE4all=§c[e4all voice]§r The other player doesn't have e4all installed. Voice chat requires e4all on both sides.
+text.e4all_minecraft.voice.fail.peerLacksSvc=§c[e4all voice]§r Simple Voice Chat is not installed on your client (voice chat unavailable).
+text.e4all_minecraft.voice.fail.hostLacksSvc=§c[e4all voice]§r The host does not have Simple Voice Chat installed (voice chat unavailable).
+text.e4all_minecraft.voice.fail.dialtoneRelayOnly=§c[e4all voice]§r Direct P2P connection unavailable: voice cannot use e4all's game relay. Gameplay can continue over the relay. If you use a VPN, try disabling it.
+text.e4all_minecraft.voice.fail.timeout=§c[e4all voice]§r Direct voice connection timed out (voice is unavailable). Gameplay can continue over the e4all relay.
+text.e4all_minecraft.voice.fail.natBlocked=§c[e4all voice]§r Direct connection may be blocked by a VPN, firewall, or strict Wi-Fi/NAT (voice is unavailable). Gameplay can continue over the e4all relay.
+text.e4all_minecraft.voice.fail.noSharedAf=§c[e4all voice]§r No shared network protocol (IPv4/IPv6) between you and the host (voice disabled).
+text.e4all_minecraft.voice.fail.upnpDenied=§c[e4all voice]§r Router refused UPnP port mapping. Voice may work if the host port forwards manually.
+text.e4all_minecraft.voice.fail.firewall=§c[e4all voice]§r A firewall may be blocking direct voice traffic (voice is unavailable). Gameplay can continue over the relay.
+text.e4all_minecraft.voice.fail.transportUnavailable=§c[e4all voice]§r Could not establish a direct P2P voice connection. Voice is unavailable, but gameplay can continue over the relay.
+text.e4all_minecraft.voice.fail.negotiationTimeout=§c[e4all voice]§r The host did not answer the voice handshake. Make sure both players run the same e4all and Simple Voice Chat versions (see logs).
+
+commands.e4mc.usage=Usage: /e4all <offline|stop|restart|conninfo|doctor|voice>
 commands.e4mc.unknown_command=Unknown subcommand: %s
