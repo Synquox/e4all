@@ -26,6 +26,6 @@
   "text.e4all_minecraft.voice.fail.transportUnavailable": "\u00A7c[e4all voice]\u00A7r Could not establish a direct P2P voice connection. Voice is unavailable, but gameplay can continue over the relay.",
   "text.e4all_minecraft.voice.fail.negotiationTimeout": "\u00A7c[e4all voice]\u00A7r The host did not answer the voice handshake. Make sure both players run the same e4all and Simple Voice Chat versions (see logs).",
 
-  "commands.e4mc.usage": "Usage: /e4all <offline|stop|restart|conninfo|doctor|voice>",
+  "commands.e4mc.usage": "Usage: /e4all <offline|uuidfixer|stop|restart|conninfo|doctor|voice>",
   "commands.e4mc.unknown_command": "Unknown subcommand: %s"
 }

@@ -43,21 +43,51 @@ public class CommandE4mc {
         }
     }
 
+    private static int applyAuthMode(CommandSourceStack source, boolean offline, boolean uuidFix) {
+        Config.INSTANCE.offlineMode.setValue(offline);
+        Config.INSTANCE.uuidFixer.setValue(uuidFix);
+        if (Services.AGNOS.isClient() && Minecraft.getInstance().getSingleplayerServer() != null) {
+            Minecraft.getInstance().getSingleplayerServer().setUsesAuthentication(!offline);
+        }
+        String desc = !offline
+                ? "Offline mode disabled (Online Mode)."
+                : (uuidFix ? "Offline mode + UUID Fix enabled." : "Offline mode enabled.");
+        source.sendSuccess(new TextComponent("e4all: " + desc), false);
+        return 1;
+    }
+
     public static void register(CommandDispatcher<CommandSourceStack> dispatcher) {
         Predicate<CommandSourceStack> manageReq = CommandE4mc::canManage;
         LiteralCommandNode<CommandSourceStack> node = dispatcher.register(
                 Commands.literal("e4all")
                         .requires(src -> src.getServer() != null)
                         .then(Commands.literal("offline").requires(manageReq)
+                                .executes(context -> applyAuthMode(context.getSource(), !Config.INSTANCE.offlineMode.value(), Config.INSTANCE.uuidFixer.value()))
+                                .then(Commands.literal("online").executes(context -> applyAuthMode(context.getSource(), false, false)))
+                                .then(Commands.literal("offline").executes(context -> applyAuthMode(context.getSource(), true, false)))
+                                .then(Commands.literal("uuidfix").executes(context -> applyAuthMode(context.getSource(), true, true))))
+                        .then(Commands.literal("uuidfixer").requires(manageReq)
                                 .executes(context -> {
-                                    boolean offline = !Config.INSTANCE.offlineMode.value();
-                                    Config.INSTANCE.offlineMode.setValue(offline);
-                                    if (Services.AGNOS.isClient() && Minecraft.getInstance().getSingleplayerServer() != null) {
-                                        Minecraft.getInstance().getSingleplayerServer().setUsesAuthentication(!offline);
-                                    }
-                                    context.getSource().sendSuccess(new TextComponent("e4all: Offline mode " + (offline ? "enabled" : "disabled") + "."), false);
+                                    boolean nextUuidFix = !Config.INSTANCE.uuidFixer.value();
+                                    boolean nextOffline = nextUuidFix ? true : Config.INSTANCE.offlineMode.value();
+                                    return applyAuthMode(context.getSource(), nextOffline, nextUuidFix);
+                                })
+                                .then(Commands.literal("on").executes(context -> applyAuthMode(context.getSource(), true, true)))
+                                .then(Commands.literal("off").executes(context -> applyAuthMode(context.getSource(), Config.INSTANCE.offlineMode.value(), false)))
+                                .then(Commands.literal("clear").executes(context -> {
+                                    int cleared = link.e4all.UuidFixer.clearCache();
+                                    context.getSource().sendSuccess(new TextComponent("e4all: Cleared " + cleared + " cached UUID entries."), false);
                                     return 1;
                                 }))
+                                .then(Commands.literal("status").executes(context -> {
+                                    boolean offline = Config.INSTANCE.offlineMode.value();
+                                    boolean uuidFix = Config.INSTANCE.uuidFixer.value();
+                                    context.getSource().sendSuccess(new TextComponent(
+                                            "e4all: Online Mode: " + (offline ? "OFF" : "ON")
+                                                    + " | UUID Fixer: " + (uuidFix ? "ON" : "OFF")
+                                                    + " | Cached UUIDs: " + link.e4all.UuidFixer.cacheSize()), false);
+                                    return 1;
+                                })))
                         .then(Commands.literal("stop").requires(manageReq)
                                 .executes(context -> {
                                     synchronized (E4mcClient.SESSION_LOCK) {

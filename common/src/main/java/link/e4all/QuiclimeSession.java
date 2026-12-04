@@ -459,9 +459,10 @@ public class QuiclimeSession {
             }
 
             boolean isOffline = Config.INSTANCE.offlineMode.value();
+            boolean isUuidFix = Config.INSTANCE.uuidFixer.value();
             boolean hideDomain = Config.INSTANCE.hideDomainInChat.value();
 
-            Component box = HostedWorldChatBox.create(cleanDomain, port, isOffline, hideDomain);
+            Component box = HostedWorldChatBox.create(cleanDomain, port, isOffline, isUuidFix, hideDomain);
             Mirror.addMessage(box);
 
             if (isReassignment) {

@@ -1,9 +1,16 @@
 package link.e4all.mixin;
 
+import com.mojang.authlib.GameProfile;
+import link.e4all.Config;
 import link.e4all.DialtoneConnectionExtensions;
+import link.e4all.Mirror;
+import link.e4all.UuidFixer;
 import link.e4all.dialtone.DialtoneAddress;
 import net.minecraft.network.Connection;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.protocol.login.ServerboundHelloPacket;
 import net.minecraft.network.protocol.login.ServerboundKeyPacket;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.network.ServerLoginPacketListenerImpl;
 import net.minecraft.util.Crypt;
 import net.minecraft.util.CryptException;
@@ -13,8 +20,10 @@ import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.ModifyArg;
 import org.spongepowered.asm.mixin.injection.Redirect;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 import javax.crypto.Cipher;
 import javax.crypto.SecretKey;
@@ -23,12 +32,87 @@ import java.security.Key;
 import java.security.PrivateKey;
 import java.security.PublicKey;
 import java.util.Arrays;
-import org.spongepowered.asm.mixin.Unique;
+import java.util.UUID;
 
 @Mixin(ServerLoginPacketListenerImpl.class)
 public class ServerLoginPacketListenerImplMixin {
     @Shadow @Final
     Connection connection;
+    @Shadow @Final
+    MinecraftServer server;
+
+    @Inject(method = "handleHello", at = @At("HEAD"), cancellable = true, require = 0)
+    private void e4all$preventHostImpersonation(ServerboundHelloPacket packet, CallbackInfo ci) {
+        if (!Config.INSTANCE.offlineMode.value() || connection.isMemoryConnection()) {
+            return;
+        }
+        String username = Mirror.getHelloPacketUsername(packet);
+        if (username != null && Mirror.isSingleplayerOwnerName(server, username)) {
+            ((ServerLoginPacketListenerImpl) (Object) this)
+                    .disconnect(Mirror.translatable("text.e4all_minecraft.error.hostImpersonation"));
+            ci.cancel();
+        }
+    }
+
+    @WrapOperation(
+            method = "handleHello",
+            at = @At(value = "INVOKE", target = "Lnet/minecraft/server/network/ServerLoginPacketListenerImpl;startClientVerification(Lcom/mojang/authlib/GameProfile;)V"),
+            require = 0
+    )
+    private void e4all$resolveOfflineUuidOnStartVerification(
+            ServerLoginPacketListenerImpl instance, GameProfile profile, Operation<Void> original) {
+        if (!Config.INSTANCE.offlineMode.value()
+                || !Config.INSTANCE.uuidFixer.value()
+                || connection.isMemoryConnection()) {
+            original.call(instance, profile);
+            return;
+        }
+        String username = Mirror.getProfileName(profile);
+        if (username == null || username.isEmpty()) {
+            original.call(instance, profile);
+            return;
+        }
+        if (Mirror.isSingleplayerOwnerName(server, username)) {
+            instance.disconnect(Mirror.translatable("text.e4all_minecraft.error.hostImpersonation"));
+            return;
+        }
+        UUID cached = UuidFixer.getCachedSync(username);
+        if (cached != null) {
+            if (Mirror.isSingleplayerOwnerUuid(server, cached)) {
+                instance.disconnect(Mirror.translatable("text.e4all_minecraft.error.hostImpersonation"));
+                return;
+            }
+            original.call(instance, new GameProfile(cached, username));
+            return;
+        }
+        if (!Mirror.setLoginStateByName(instance, "AUTHENTICATING")) {
+            original.call(instance, profile);
+            return;
+        }
+        UuidFixer.resolveAsync(username).whenComplete((uuid, err) -> {
+            UUID resolved = uuid != null ? uuid : UuidFixer.offlineUuid(username);
+            server.execute(() -> {
+                if (!connection.isConnected()) {
+                    return;
+                }
+                if (Mirror.isSingleplayerOwnerUuid(server, resolved)) {
+                    instance.disconnect(Mirror.translatable("text.e4all_minecraft.error.hostImpersonation"));
+                    return;
+                }
+                original.call(instance, new GameProfile(resolved, username));
+            });
+        });
+    }
+
+    @Inject(method = "handleHello", at = @At("TAIL"), require = 0)
+    private void e4all$resolveOfflineUuidLegacyTail(CallbackInfo ci) {
+        Mirror.resolveLegacyModernLoginTail(
+                this,
+                server,
+                connection,
+                reason -> ((ServerLoginPacketListenerImpl) (Object) this).disconnect(reason)
+        );
+    }
 
     @Redirect(method = "handleHello", at = @At(value = "INVOKE", target = "Lnet/minecraft/server/MinecraftServer;usesAuthentication()Z"), require = 0)
     private boolean e4all$redirectUsesAuthentication(net.minecraft.server.MinecraftServer instance) {

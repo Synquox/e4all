@@ -20,15 +20,47 @@ public final class ScreenWidgetHelper {
             "m_96587_"
     };
 
+    public static Component getOnlineModeButtonText() {
+        boolean offlineMode = Config.INSTANCE.offlineMode.value();
+        boolean uuidFixer = Config.INSTANCE.uuidFixer.value();
+        return getOnlineModeButtonText(offlineMode, uuidFixer);
+    }
+
     public static Component getOnlineModeButtonText(boolean offlineMode) {
+        return getOnlineModeButtonText(offlineMode, Config.INSTANCE.uuidFixer.value());
+    }
+
+    public static Component getOnlineModeButtonText(boolean offlineMode, boolean uuidFixer) {
+        String stateKey = !offlineMode
+                ? "text.e4all_minecraft.onlineModeTrue"
+                : (uuidFixer ? "text.e4all_minecraft.onlineModeFalseUuidFix" : "text.e4all_minecraft.onlineModeFalse");
         return Mirror.translatable("text.e4all_minecraft.onlineMode")
                 .copy()
-                .append(Mirror.translatable(offlineMode ? "text.e4all_minecraft.onlineModeFalse" : "text.e4all_minecraft.onlineModeTrue"));
+                .append(Mirror.translatable(stateKey));
+    }
+
+    /**
+     * Cycles the Online Mode button through:
+     * True -> False (Offline) -> False + UUID Fix -> True.
+     */
+    public static void cycleOnlineModeState() {
+        boolean offline = Config.INSTANCE.offlineMode.value();
+        boolean uuidFixer = Config.INSTANCE.uuidFixer.value();
+        if (!offline) {
+            Config.INSTANCE.offlineMode.setValue(true, true);
+            Config.INSTANCE.uuidFixer.setValue(false, true);
+        } else if (!uuidFixer) {
+            Config.INSTANCE.offlineMode.setValue(true, true);
+            Config.INSTANCE.uuidFixer.setValue(true, true);
+        } else {
+            Config.INSTANCE.offlineMode.setValue(false, true);
+            Config.INSTANCE.uuidFixer.setValue(false, true);
+        }
     }
 
     public static Object updateOrCreateOnlineModeButton(Screen screen, Object currentButton, String screenName) {
         try {
-            int buttonW = 150, buttonH = 20;
+            int buttonW = 200, buttonH = 20;
             int centerX = screen.width / 2 - buttonW / 2;
             int y = screen.height - 75;
             for (var child : screen.children()) {
@@ -42,13 +74,16 @@ public final class ScreenWidgetHelper {
             if (currentButton instanceof Button b && screen.children().contains(b)) {
                 b.setX(centerX);
                 b.setY(y);
+                b.setWidth(buttonW);
+                b.setMessage(getOnlineModeButtonText());
+                applyOnlineModeTooltip(b);
                 return b;
             }
 
-            Button button = Button.builder(getOnlineModeButtonText(Config.INSTANCE.offlineMode.value()), b -> {
-                boolean newValue = !Config.INSTANCE.offlineMode.value();
-                Config.INSTANCE.offlineMode.setValue(newValue, true);
-                b.setMessage(getOnlineModeButtonText(newValue));
+            Button button = Button.builder(getOnlineModeButtonText(), b -> {
+                cycleOnlineModeState();
+                b.setMessage(getOnlineModeButtonText());
+                applyOnlineModeTooltip(b);
             }).bounds(centerX, y, buttonW, buttonH).build();
             applyOnlineModeTooltip(button);
 
@@ -105,7 +140,12 @@ public final class ScreenWidgetHelper {
             return;
         }
         try {
-            Object tooltip = TooltipSupport.CREATE_METHOD.invoke(null, Mirror.translatable("text.e4all_minecraft.onlineMode.tooltip"));
+            boolean offline = Config.INSTANCE.offlineMode.value();
+            boolean uuidFixer = Config.INSTANCE.uuidFixer.value();
+            String key = !offline
+                    ? "text.e4all_minecraft.onlineMode.tooltip.online"
+                    : (uuidFixer ? "text.e4all_minecraft.onlineMode.tooltip.uuidFix" : "text.e4all_minecraft.onlineMode.tooltip");
+            Object tooltip = TooltipSupport.CREATE_METHOD.invoke(null, Mirror.translatable(key));
             TooltipSupport.SET_TOOLTIP_METHOD.invoke(button, tooltip);
         } catch (Throwable ignored) {
         }

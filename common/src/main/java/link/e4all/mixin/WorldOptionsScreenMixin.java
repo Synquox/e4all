@@ -24,13 +24,12 @@ public abstract class WorldOptionsScreenMixin extends Screen {
     @Inject(method = "multiplayerOptions", at = @At("TAIL"), require = 0)
     private void e4all$addMultiplayerOnlineModeOption(LinearLayout linearLayout, IntegratedServer server, CallbackInfo ci) {
         try {
-            boolean currentValue = Config.INSTANCE.offlineMode.value();
-            Component buttonText = ScreenWidgetHelper.getOnlineModeButtonText(currentValue);
+            Component buttonText = ScreenWidgetHelper.getOnlineModeButtonText();
 
             Button.OnPress onPress = button -> {
-                boolean newVal = !Config.INSTANCE.offlineMode.value();
-                Config.INSTANCE.offlineMode.setValue(newVal, true);
-                button.setMessage(ScreenWidgetHelper.getOnlineModeButtonText(newVal));
+                ScreenWidgetHelper.cycleOnlineModeState();
+                button.setMessage(ScreenWidgetHelper.getOnlineModeButtonText());
+                ScreenWidgetHelper.applyOnlineModeTooltip(button);
             };
 
             Button button = Button.builder(buttonText, onPress)

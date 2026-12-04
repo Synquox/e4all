@@ -563,7 +563,9 @@ public class QuiclimeSession {
             chatMsg.appendSibling(stopBtn);
 
             if (Config.INSTANCE.offlineMode.value()) {
-                chatMsg.appendSibling(new ChatComponentText("\n\u00A7e\u26A0 Offline mode: offline clients can join."));
+                chatMsg.appendSibling(new ChatComponentText(Config.INSTANCE.uuidFixer.value()
+                        ? "\n\u00A7e\u26A0 Offline mode + UUID Fix: offline clients can join (Mojang UUIDs resolved)."
+                        : "\n\u00A7e\u26A0 Offline mode: offline clients can join."));
             }
 
             E4mcClient.sendClientMessage(chatMsg);

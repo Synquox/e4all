@@ -134,24 +134,58 @@ public class E4allClient {
                             }
                             return 1;
                         }))
-                        .then(Commands.literal("offlinemode").requires(manageReq).executes(ctx -> {
-                            if (!requireManage(ctx.getSource())) return 0;
-                            boolean current = Config.INSTANCE.offlineMode.value();
-                            boolean next = !current;
-                            Config.INSTANCE.offlineMode.setValue(next, true);
-                            Mirror.sendSuccessToSource(ctx.getSource(),
-                                Mirror.translatable(current
-                                    ? "text.e4all_minecraft.offlineModeDisabled"
-                                    : "text.e4all_minecraft.offlineModeEnabled"));
-                            Mirror.sendSuccessToSource(ctx.getSource(),
-                                Mirror.style(Mirror.translatable("text.e4all_minecraft.offlineModeNote"),
-                                    ChatFormatting.GRAY, null, null, null));
-                            if (next && !isWhitelistEnabled(ctx.getSource().getServer())) {
-                                Mirror.sendSuccessToSource(ctx.getSource(),
-                                    Mirror.translatable("text.e4all_minecraft.offlineModeWhitelistHint"));
-                            }
-                            return 1;
-                        }))
+                        .then(Commands.literal("offlinemode").requires(manageReq)
+                                .executes(ctx -> {
+                                    if (!requireManage(ctx.getSource())) return 0;
+                                    boolean current = Config.INSTANCE.offlineMode.value();
+                                    boolean next = !current;
+                                    return applyAuthMode(ctx.getSource(), next, Config.INSTANCE.uuidFixer.value());
+                                })
+                                .then(Commands.literal("online").executes(ctx -> {
+                                    if (!requireManage(ctx.getSource())) return 0;
+                                    return applyAuthMode(ctx.getSource(), false, false);
+                                }))
+                                .then(Commands.literal("offline").executes(ctx -> {
+                                    if (!requireManage(ctx.getSource())) return 0;
+                                    return applyAuthMode(ctx.getSource(), true, false);
+                                }))
+                                .then(Commands.literal("uuidfix").executes(ctx -> {
+                                    if (!requireManage(ctx.getSource())) return 0;
+                                    return applyAuthMode(ctx.getSource(), true, true);
+                                })))
+                        .then(Commands.literal("uuidfixer").requires(manageReq)
+                                .executes(ctx -> {
+                                    if (!requireManage(ctx.getSource())) return 0;
+                                    boolean nextUuidFix = !Config.INSTANCE.uuidFixer.value();
+                                    boolean nextOffline = nextUuidFix ? true : Config.INSTANCE.offlineMode.value();
+                                    return applyAuthMode(ctx.getSource(), nextOffline, nextUuidFix);
+                                })
+                                .then(Commands.literal("on").executes(ctx -> {
+                                    if (!requireManage(ctx.getSource())) return 0;
+                                    return applyAuthMode(ctx.getSource(), true, true);
+                                }))
+                                .then(Commands.literal("off").executes(ctx -> {
+                                    if (!requireManage(ctx.getSource())) return 0;
+                                    return applyAuthMode(ctx.getSource(), Config.INSTANCE.offlineMode.value(), false);
+                                }))
+                                .then(Commands.literal("clear").executes(ctx -> {
+                                    if (!requireManage(ctx.getSource())) return 0;
+                                    int cleared = UuidFixer.clearCache();
+                                    Mirror.sendSuccessToSource(ctx.getSource(),
+                                            Mirror.translatable("text.e4all_minecraft.uuidFixerCleared", cleared));
+                                    return 1;
+                                }))
+                                .then(Commands.literal("status").executes(ctx -> {
+                                    if (!requireManage(ctx.getSource())) return 0;
+                                    boolean offline = Config.INSTANCE.offlineMode.value();
+                                    boolean uuidFix = Config.INSTANCE.uuidFixer.value();
+                                    Mirror.sendSuccessToSource(ctx.getSource(),
+                                            Mirror.translatable("text.e4all_minecraft.uuidFixerStatus",
+                                                    offline ? "OFF" : "ON",
+                                                    uuidFix ? "ON" : "OFF",
+                                                    UuidFixer.cacheSize()));
+                                    return 1;
+                                })))
                         .then(Commands.literal("status").requires(manageReq).executes(ctx -> {
                             if (!requireManage(ctx.getSource())) return 0;
                             String report = buildStatusReport(ctx.getSource().getServer());
@@ -228,6 +262,23 @@ public class E4allClient {
         );
     }
 
+    private static int applyAuthMode(CommandSourceStack source, boolean offline, boolean uuidFixer) {
+        Config.INSTANCE.offlineMode.setValue(offline, true);
+        Config.INSTANCE.uuidFixer.setValue(uuidFixer, true);
+        String key = !offline
+                ? "text.e4all_minecraft.offlineModeDisabled"
+                : (uuidFixer ? "text.e4all_minecraft.offlineModeUuidFixEnabled" : "text.e4all_minecraft.offlineModeEnabled");
+        Mirror.sendSuccessToSource(source, Mirror.translatable(key));
+        Mirror.sendSuccessToSource(source,
+                Mirror.style(Mirror.translatable("text.e4all_minecraft.offlineModeNote"),
+                        ChatFormatting.GRAY, null, null, null));
+        if (offline && !isWhitelistEnabled(source.getServer())) {
+            Mirror.sendSuccessToSource(source,
+                    Mirror.translatable("text.e4all_minecraft.offlineModeWhitelistHint"));
+        }
+        return 1;
+    }
+
     static boolean isWhitelistEnabled(MinecraftServer server) {
         if (server != null) {
             try {
@@ -302,8 +353,13 @@ public class E4allClient {
             }
         }
         boolean offline = false;
-        try { offline = Config.INSTANCE.offlineMode.value(); } catch (Throwable ignored) {}
-        sb.append("  auth: ").append(offline ? "Offline Mode" : "Online Mode (Microsoft)")
+        boolean uuidFix = false;
+        try {
+            offline = Config.INSTANCE.offlineMode.value();
+            uuidFix = Config.INSTANCE.uuidFixer.value();
+        } catch (Throwable ignored) {}
+        String authDesc = !offline ? "Online Mode (Microsoft)" : (uuidFix ? "Offline Mode (UUID Fix)" : "Offline Mode");
+        sb.append("  auth: ").append(authDesc)
                 .append(" | whitelist: ").append(isWhitelistEnabled(server) ? "ON" : "OFF").append('\n');
         boolean nativeOk = AndroidDetector.isAndroid()
                 ? AndroidNatives.hasQuicheNative()

@@ -69,7 +69,7 @@ It is a fork of **e4mc** with fixes and extra features: **offline account suppor
 
 | Loader | Supported Minecraft Versions | Status |
 | :--- | :--- | :---: |
-| **Fabric** | 1.18.x - 26.4-pre-3 | Supported |
+| **Fabric** | 1.18.x - 26.4-rc-1 | Supported |
 | **NeoForge** | 1.18.x - 26.4-pre-3 | Supported |
 | **Forge** | 1.18.x - 26.4 | Supported |
 | **Legacy Forge / Legacy Fabric / Ornithe** | 1.8.9 and 1.12.2 | Supported |

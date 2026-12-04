@@ -9,6 +9,10 @@ public final class HostedWorldChatBox {
     private HostedWorldChatBox() {}
 
     public static Component create(String domain, int port, boolean offline, boolean hide) {
+        return create(domain, port, offline, false, hide);
+    }
+
+    public static Component create(String domain, int port, boolean offline, boolean uuidFixer, boolean hide) {
         String cleanDomain = domain != null ? domain : "localhost";
         Component displayDomain = hide
                 ? Mirror.translatable("text.e4all_minecraft.chatbox.hidden")
@@ -54,7 +58,9 @@ public final class HostedWorldChatBox {
 
         if (offline) {
             msg = Mirror.append(msg, Mirror.style(
-                    Mirror.translatable("text.e4all_minecraft.chatbox.offlineNotice"),
+                    Mirror.translatable(uuidFixer
+                            ? "text.e4all_minecraft.chatbox.offlineNoticeUuidFix"
+                            : "text.e4all_minecraft.chatbox.offlineNotice"),
                     ChatFormatting.YELLOW, null, null, null));
         }
 

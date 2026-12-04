@@ -6,7 +6,12 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thank you for contributing a translation. Please check if a translation for your language already exists before submitting.
+        Thank you for contributing a translation! Please check [existing translations](https://github.com/Synquox/e4all/tree/main/common/src/main/resources/assets/e4all/lang) before submitting.
+
+        **How to translate:**
+        1. Open the English source file: [`en_us.json`](https://github.com/Synquox/e4all/blob/rererewrite/common/src/main/resources/assets/e4all/lang/en_us.json).
+        2. Copy its contents and translate the values on the right side (keep all JSON keys, `%s`/`%d` placeholders, and `§` color codes unchanged).
+        3. Paste or attach the translated JSON below, or open a Pull Request directly if you prefer!
 
   - type: input
     id: language

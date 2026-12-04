@@ -15,7 +15,7 @@
 * Android just uses the regular jar now, it downloads natives on first launch (no more separate -android file).
 * `/e4all doctor` now shows native download info.
 * Forge builds for 1.18 through 26.3 (legacy jar for 1.18-1.20.4, modern jar for 1.20.5+).
-* 26.4-pre-1 and 26.4-pre-2 support (including the 26.4-pre-1 login encryption changes).
+* 26.4-pre-1, 26.4-pre-2, 26.4-pre-3, and 26.4-rc-1 (Fabric) support (including the 26.4-pre-1 login encryption changes).
 * Removed the required Fabric API dependency on Fabric (command registration now works directly via mixin without Fabric API).
 * Fixed the "Online Mode" button appearing in the wrong place on some versions.
 * Fixed "Invalid Session" for offline players joining LAN worlds.

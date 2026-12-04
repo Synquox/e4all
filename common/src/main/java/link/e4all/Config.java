@@ -41,6 +41,8 @@ public class Config extends ReflectiveConfig {
 
     @Comment("Whether to enable offline mode (disables Microsoft authentication for ALL LAN connections, including both tunneled and direct). Toggle via the 'Online Mode' button on the Open to LAN screen.")
     public final TrackedValue<Boolean> offlineMode = this.value(false);
+    @Comment("When Offline Mode is enabled, resolve real Mojang UUIDs for joining players instead of offline v3 UUIDs (falls back to offline UUIDs for unregistered names or network errors).")
+    public final TrackedValue<Boolean> uuidFixer = this.value(false);
     @Comment("Whether the offline mode warning has already been shown to the user")
     public final TrackedValue<Boolean> offlineWarningShown = this.value(false);
 

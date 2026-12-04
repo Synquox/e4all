@@ -37,6 +37,7 @@ public class E4mcClient {
 
     public static void init() {
         Config.INSTANCE.id();
+        link.e4all.UuidFixer.configure(Services.AGNOS.configDir(), null);
         DialtoneRelayMap.setUrl(Config.INSTANCE.dialtoneRelayMap.value());
         DesktopNatives.prepare(Services.AGNOS.configDir(), msg -> {
             if (Services.AGNOS.isClient()) {

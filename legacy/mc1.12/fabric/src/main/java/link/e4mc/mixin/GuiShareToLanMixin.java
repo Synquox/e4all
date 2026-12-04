@@ -24,15 +24,13 @@ public abstract class GuiShareToLanMixin extends GuiScreen {
     @Inject(method = "actionPerformed", at = @At("HEAD"))
     private void e4all$toggleOnlineMode(GuiButton button, CallbackInfo ci) {
         if (button.id == E4ALL_ONLINE_MODE_BUTTON) {
-            boolean offline = !Config.INSTANCE.offlineMode.value();
-            Config.INSTANCE.offlineMode.setValue(offline);
+            Config.cycleOnlineModeState();
             // Don't mutate server online-mode here, it will be applied when LAN actually publishes.
-            // Minecraft.getMinecraft().getIntegratedServer().setOnlineMode(!offline);
             button.displayString = e4all$label();
         }
     }
 
     private static String e4all$label() {
-        return "Online Mode: " + (Config.INSTANCE.offlineMode.value() ? "OFF" : "ON");
+        return Config.onlineModeButtonLabel();
     }
 }

@@ -26,6 +26,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
 
@@ -647,7 +648,11 @@ public final class Mirror {
     public static UUID getProfileId(Object profile) {
         if (profile == null) return null;
         if (profile instanceof UUID uuid) return uuid;
-        if (profile instanceof GameProfile gp) return gp.getId();
+        if (profile instanceof GameProfile gp) {
+            try {
+                return gp.getId();
+            } catch (NoSuchMethodError ignored) {}
+        }
         if (profile instanceof net.minecraft.world.entity.Entity entity) {
             return getEntityUuid(entity);
         }
@@ -733,7 +738,11 @@ public final class Mirror {
     public static String getProfileName(Object profile) {
         if (profile == null) return null;
         if (profile instanceof String s) return s;
-        if (profile instanceof GameProfile gp) return gp.getName();
+        if (profile instanceof GameProfile gp) {
+            try {
+                return gp.getName();
+            } catch (NoSuchMethodError ignored) {}
+        }
         if (profile instanceof ServerPlayer sp) return sp.getScoreboardName();
         for (String methodName : new String[]{"getName", "name", "getScoreboardName"}) {
             try {
@@ -914,6 +923,195 @@ public final class Mirror {
             } catch (Throwable ignored) {}
         }
         return null;
+    }
+
+    public static boolean isSingleplayerOwnerName(MinecraftServer server, String username) {
+        if (server == null || username == null || username.isEmpty() || server.isDedicatedServer()) return false;
+        try {
+            Minecraft mc = (Minecraft) getMinecraft();
+            if (mc != null && mc.getUser() != null && username.equalsIgnoreCase(mc.getUser().getName())) {
+                return true;
+            }
+        } catch (Throwable ignored) {}
+        try {
+            Object sp = getSingleplayerProfile(server);
+            String ownerName = getProfileName(sp);
+            if (ownerName != null && username.equalsIgnoreCase(ownerName)) return true;
+        } catch (Throwable ignored) {}
+        try {
+            Method m = server.getClass().getMethod("getSingleplayerName");
+            Object res = m.invoke(server);
+            if (res instanceof String s && !s.isEmpty() && username.equalsIgnoreCase(s)) return true;
+        } catch (Throwable ignored) {}
+        return false;
+    }
+
+    public static boolean isSingleplayerOwnerUuid(MinecraftServer server, UUID uuid) {
+        if (server == null || uuid == null || server.isDedicatedServer()) return false;
+        try {
+            Minecraft mc = (Minecraft) getMinecraft();
+            if (mc != null && mc.getUser() != null && uuid.equals(getProfileId(mc.getUser()))) {
+                return true;
+            }
+        } catch (Throwable ignored) {}
+        try {
+            Object sp = getSingleplayerProfile(server);
+            if (uuid.equals(getProfileId(sp))) return true;
+        } catch (Throwable ignored) {}
+        return false;
+    }
+
+    public static String getHelloPacketUsername(Object packet) {
+        if (packet == null) return null;
+        for (String methodName : new String[]{"name", "m_238040_", "method_12644"}) {
+            try {
+                Method m = packet.getClass().getMethod(methodName);
+                if (m.getParameterCount() == 0 && m.getReturnType() == String.class) {
+                    Object res = m.invoke(packet);
+                    if (res instanceof String s) return s;
+                }
+            } catch (Throwable ignored) {}
+        }
+        for (String methodName : new String[]{"getGameProfile", "m_134793_", "method_12645"}) {
+            try {
+                Method m = packet.getClass().getMethod(methodName);
+                if (m.getParameterCount() == 0) {
+                    String name = getProfileName(m.invoke(packet));
+                    if (name != null) return name;
+                }
+            } catch (Throwable ignored) {}
+        }
+        for (Field f : packet.getClass().getDeclaredFields()) {
+            try {
+                f.setAccessible(true);
+                Object v = f.get(packet);
+                if (v instanceof String s) return s;
+                String name = getProfileName(v);
+                if (name != null) return name;
+            } catch (Throwable ignored) {}
+        }
+        return null;
+    }
+
+    private static Field findLoginStateField(Class<?> listenerClass) {
+        Class<?> cur = listenerClass;
+        while (cur != null && cur != Object.class) {
+            for (Field f : cur.getDeclaredFields()) {
+                if (f.getType().isEnum()) {
+                    f.setAccessible(true);
+                    return f;
+                }
+            }
+            cur = cur.getSuperclass();
+        }
+        return null;
+    }
+
+    private static Field findLoginGameProfileField(Class<?> listenerClass) {
+        Class<?> cur = listenerClass;
+        while (cur != null && cur != Object.class) {
+            for (Field f : cur.getDeclaredFields()) {
+                if (f.getType() == GameProfile.class) {
+                    f.setAccessible(true);
+                    return f;
+                }
+            }
+            cur = cur.getSuperclass();
+        }
+        return null;
+    }
+
+    public static String getLoginStateName(Object loginListener) {
+        if (loginListener == null) return null;
+        try {
+            Field f = findLoginStateField(loginListener.getClass());
+            if (f != null) {
+                Object val = f.get(loginListener);
+                if (val instanceof Enum<?> e) return e.name();
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    public static boolean setLoginStateByName(Object loginListener, String stateName) {
+        if (loginListener == null || stateName == null) return false;
+        try {
+            Field f = findLoginStateField(loginListener.getClass());
+            if (f == null) return false;
+            Object[] constants = f.getType().getEnumConstants();
+            if (constants == null) return false;
+            for (Object c : constants) {
+                if (c instanceof Enum<?> e && stateName.equals(e.name())) {
+                    f.set(loginListener, c);
+                    return true;
+                }
+            }
+        } catch (Throwable t) {
+            E4allClient.LOGGER.warn("e4all: failed to update login state to {}", stateName, t);
+        }
+        return false;
+    }
+
+    /**
+     * Handles async UUID Fixer resolution on 1.18 - 1.20.1 where handleHello sets
+     * State.READY_TO_ACCEPT instead of calling startClientVerification.
+     */
+    public static void resolveLegacyModernLoginTail(
+            Object loginListener,
+            MinecraftServer server,
+            Connection connection,
+            Consumer<Component> disconnectFn) {
+        if (loginListener == null || server == null || connection == null) return;
+        if (!Config.INSTANCE.offlineMode.value()
+                || !Config.INSTANCE.uuidFixer.value()
+                || connection.isMemoryConnection()) {
+            return;
+        }
+        if (!"READY_TO_ACCEPT".equals(getLoginStateName(loginListener))) {
+            return;
+        }
+        try {
+            Field gpField = findLoginGameProfileField(loginListener.getClass());
+            if (gpField == null) return;
+            Object currentProfile = gpField.get(loginListener);
+            if (!(currentProfile instanceof GameProfile) || getProfileId(currentProfile) != null) {
+                return;
+            }
+            String username = getProfileName(currentProfile);
+            if (username == null || username.isEmpty()) return;
+
+            UUID cached = UuidFixer.getCachedSync(username);
+            if (cached != null) {
+                if (isSingleplayerOwnerUuid(server, cached)) {
+                    disconnectFn.accept(translatable("text.e4all_minecraft.error.hostImpersonation"));
+                    return;
+                }
+                gpField.set(loginListener, new GameProfile(cached, username));
+                return;
+            }
+
+            if (!setLoginStateByName(loginListener, "AUTHENTICATING")) {
+                return;
+            }
+            UuidFixer.resolveAsync(username).whenComplete((uuid, err) -> {
+                UUID resolved = uuid != null ? uuid : UuidFixer.offlineUuid(username);
+                server.execute(() -> {
+                    if (!connection.isConnected()) return;
+                    if (isSingleplayerOwnerUuid(server, resolved)) {
+                        disconnectFn.accept(translatable("text.e4all_minecraft.error.hostImpersonation"));
+                        return;
+                    }
+                    try {
+                        gpField.set(loginListener, new GameProfile(resolved, username));
+                    } catch (Throwable t) {
+                        E4allClient.LOGGER.warn("e4all: failed to set resolved login profile for {}", username, t);
+                    }
+                    setLoginStateByName(loginListener, "READY_TO_ACCEPT");
+                });
+            });
+        } catch (Throwable t) {
+            E4allClient.LOGGER.warn("e4all: failed legacy-modern UUID Fixer login tail", t);
+        }
     }
 
 }

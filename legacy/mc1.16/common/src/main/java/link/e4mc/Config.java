@@ -73,6 +73,30 @@ public class Config extends ReflectiveConfig {
     public final TrackedValue<Boolean> restoreDedicatedCommands = this.value(true);
     @Comment("Allow offline profiles to join the hosted LAN world. Toggle with /e4all offline (/e4mc offline also works).")
     public final TrackedValue<Boolean> offlineMode = this.value(false);
+    @Comment("When offlineMode is enabled, resolve real Mojang UUIDs for joining players instead of offline v3 UUIDs (falls back to offline UUIDs if unregistered or unreachable).")
+    public final TrackedValue<Boolean> uuidFixer = this.value(false);
     @Comment("Whether to use whitelists on LAN worlds")
     public final TrackedValue<Boolean> useWhiteList = this.value(false);
+
+    public static void cycleOnlineModeState() {
+        boolean offline = INSTANCE.offlineMode.value();
+        boolean uuidFix = INSTANCE.uuidFixer.value();
+        if (!offline) {
+            INSTANCE.offlineMode.setValue(true);
+            INSTANCE.uuidFixer.setValue(false);
+        } else if (!uuidFix) {
+            INSTANCE.offlineMode.setValue(true);
+            INSTANCE.uuidFixer.setValue(true);
+        } else {
+            INSTANCE.offlineMode.setValue(false);
+            INSTANCE.uuidFixer.setValue(false);
+        }
+    }
+
+    public static String onlineModeButtonLabel() {
+        if (!INSTANCE.offlineMode.value()) {
+            return "Online Mode: ON";
+        }
+        return INSTANCE.uuidFixer.value() ? "Online Mode: OFF + UUID Fix" : "Online Mode: OFF";
+    }
 }

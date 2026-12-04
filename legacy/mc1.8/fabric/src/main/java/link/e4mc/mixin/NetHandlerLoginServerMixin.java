@@ -2,7 +2,9 @@ package link.e4mc.mixin;
 
 import link.e4all.dialtone.DialtoneAddress;
 import link.e4mc.Config;
+import link.e4mc.LoginUuidFixHelper;
 import net.minecraft.network.NetworkManager;
+import net.minecraft.network.login.client.C00PacketLoginStart;
 import net.minecraft.network.login.client.C01PacketEncryptionResponse;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.network.NetHandlerLoginServer;
@@ -10,7 +12,9 @@ import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.Redirect;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 import javax.crypto.SecretKey;
 import java.security.PrivateKey;
@@ -21,6 +25,25 @@ public class NetHandlerLoginServerMixin {
     @Shadow
     @Final
     public NetworkManager networkManager;
+
+    @Inject(method = "processLoginStart", at = @At("HEAD"), cancellable = true)
+    private void e4all$preventHostImpersonation(C00PacketLoginStart packet, CallbackInfo ci) {
+        if (LoginUuidFixHelper.preventHostImpersonation(
+                this,
+                networkManager,
+                packet.getProfile(),
+                reason -> ((NetHandlerLoginServer) (Object) this).closeConnection(reason))) {
+            ci.cancel();
+        }
+    }
+
+    @Inject(method = "processLoginStart", at = @At("TAIL"))
+    private void e4all$resolveOfflineUuidTail(C00PacketLoginStart packet, CallbackInfo ci) {
+        LoginUuidFixHelper.resolveOfflineUuidTail(
+                this,
+                networkManager,
+                reason -> ((NetHandlerLoginServer) (Object) this).closeConnection(reason));
+    }
 
     @Redirect(
             method = "processLoginStart",

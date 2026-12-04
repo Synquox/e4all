@@ -52,7 +52,13 @@ public class CommandE4mc extends CommandBase {
     @Override
     public List<String> addTabCompletionOptions(ICommandSender sender, String[] args, BlockPos pos) {
         if (args.length == 1) {
-            return getListOfStringsMatchingLastWord(args, "offline", "stop", "restart", "conninfo", "doctor");
+            return getListOfStringsMatchingLastWord(args, "offline", "uuidfixer", "stop", "restart", "conninfo", "doctor");
+        }
+        if (args.length == 2 && "offline".equals(args[0])) {
+            return getListOfStringsMatchingLastWord(args, "online", "offline", "uuidfix");
+        }
+        if (args.length == 2 && "uuidfixer".equals(args[0])) {
+            return getListOfStringsMatchingLastWord(args, "on", "off", "clear", "status");
         }
         if (args.length == 2 && "conninfo".equals(args[0])) {
             MinecraftServer server = MinecraftServer.getServer();
@@ -63,6 +69,18 @@ public class CommandE4mc extends CommandBase {
         return Collections.emptyList();
     }
 
+    private static void applyAuthMode(ICommandSender sender, boolean offline, boolean uuidFix) {
+        Config.INSTANCE.offlineMode.setValue(offline);
+        Config.INSTANCE.uuidFixer.setValue(uuidFix);
+        if (Services.AGNOS.isClient() && Minecraft.getMinecraft().getIntegratedServer() != null) {
+            Minecraft.getMinecraft().getIntegratedServer().setOnlineMode(!offline);
+        }
+        String desc = !offline
+                ? "Offline mode disabled (Online Mode)."
+                : (uuidFix ? "Offline mode + UUID Fix enabled." : "Offline mode enabled.");
+        sender.addChatMessage(new ChatComponentText("e4all: " + desc));
+    }
+
     @Override
     public void processCommand(ICommandSender sender, String[] args) throws CommandException {
         if (args.length == 0) {
@@ -71,12 +89,52 @@ public class CommandE4mc extends CommandBase {
 
         switch (args[0]) {
             case "offline": {
-                boolean offline = !Config.INSTANCE.offlineMode.value();
-                Config.INSTANCE.offlineMode.setValue(offline);
-                if (Minecraft.getMinecraft().getIntegratedServer() != null) {
-                    Minecraft.getMinecraft().getIntegratedServer().setOnlineMode(!offline);
+                boolean offline;
+                boolean uuidFix;
+                if (args.length >= 2) {
+                    if ("online".equalsIgnoreCase(args[1])) {
+                        offline = false;
+                        uuidFix = false;
+                    } else if ("offline".equalsIgnoreCase(args[1])) {
+                        offline = true;
+                        uuidFix = false;
+                    } else if ("uuidfix".equalsIgnoreCase(args[1])) {
+                        offline = true;
+                        uuidFix = true;
+                    } else {
+                        throw new CommandException("commands.e4mc.usage");
+                    }
+                } else {
+                    offline = !Config.INSTANCE.offlineMode.value();
+                    uuidFix = Config.INSTANCE.uuidFixer.value();
                 }
-                sender.addChatMessage(new ChatComponentText("e4all: Offline mode " + (offline ? "enabled" : "disabled") + "."));
+                applyAuthMode(sender, offline, uuidFix);
+                break;
+            }
+            case "uuidfixer": {
+                if (args.length >= 2) {
+                    if ("on".equalsIgnoreCase(args[1])) {
+                        applyAuthMode(sender, true, true);
+                    } else if ("off".equalsIgnoreCase(args[1])) {
+                        applyAuthMode(sender, Config.INSTANCE.offlineMode.value(), false);
+                    } else if ("clear".equalsIgnoreCase(args[1])) {
+                        int cleared = link.e4all.UuidFixer.clearCache();
+                        sender.addChatMessage(new ChatComponentText("e4all: Cleared " + cleared + " cached UUID entries."));
+                    } else if ("status".equalsIgnoreCase(args[1])) {
+                        boolean offline = Config.INSTANCE.offlineMode.value();
+                        boolean uuidFix = Config.INSTANCE.uuidFixer.value();
+                        sender.addChatMessage(new ChatComponentText(
+                                "e4all: Online Mode: " + (offline ? "OFF" : "ON")
+                                        + " | UUID Fixer: " + (uuidFix ? "ON" : "OFF")
+                                        + " | Cached UUIDs: " + link.e4all.UuidFixer.cacheSize()));
+                    } else {
+                        throw new CommandException("commands.e4mc.usage");
+                    }
+                } else {
+                    boolean nextUuidFix = !Config.INSTANCE.uuidFixer.value();
+                    boolean nextOffline = nextUuidFix ? true : Config.INSTANCE.offlineMode.value();
+                    applyAuthMode(sender, nextOffline, nextUuidFix);
+                }
                 break;
             }
             case "stop": {

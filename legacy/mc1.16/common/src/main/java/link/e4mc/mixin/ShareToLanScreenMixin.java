@@ -17,15 +17,14 @@ public abstract class ShareToLanScreenMixin {
         ShareToLanScreen screen = (ShareToLanScreen) (Object) this;
         ((ScreenAccessor) this).e4all$addButton(new Button(
                 screen.width / 2 - 100, screen.height / 4 + 72, 200, 20, e4all$label(), button -> {
-                    boolean offline = !Config.INSTANCE.offlineMode.value();
-                    Config.INSTANCE.offlineMode.setValue(offline);
+                    Config.cycleOnlineModeState();
                     // Don't mutate server online-mode here, it will be applied when LAN actually publishes.
-                    // Minecraft.getInstance().getSingleplayerServer().setUsesAuthentication(!offline);
+                    // Minecraft.getInstance().getSingleplayerServer().setUsesAuthentication(!Config.INSTANCE.offlineMode.value());
                     button.setMessage(e4all$label());
                 }));
     }
 
     private static TextComponent e4all$label() {
-        return new TextComponent("Online Mode: " + (Config.INSTANCE.offlineMode.value() ? "OFF" : "ON"));
+        return new TextComponent(Config.onlineModeButtonLabel());
     }
 }
