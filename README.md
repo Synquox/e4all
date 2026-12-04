@@ -34,7 +34,7 @@ It is a fork of **e4mc** with fixes and extra features: **offline account suppor
 2. Load your singleplayer world.
 3. Hit Esc and click Open to LAN.
 4. Configure your game mode and cheats as usual.
-5. If you or your friends use offline accounts, set the Online Mode button to OFF.
+5. If you or your friends use offline accounts, click the **Online Mode** button to switch to **False (Offline)**, or **False + UUID Fix** to resolve real Mojang UUIDs so premium players keep their inventories and progress (falls back to offline UUIDs if not found). You can also toggle it in-game via `/e4all uuidfixer` (`on` / `off` / `status` / `clear`).
 6. Click Start LAN World.
 7. Look at your chat for the generated public address (e.g., `abcde.e4mc.link`). Click it to copy it to your clipboard.
 8. Send the address to your friends!
@@ -56,6 +56,7 @@ It is a fork of **e4mc** with fixes and extra features: **offline account suppor
 | Feature | e4mc | e4all | Details |
 | :--- | :---: | :---: | :--- |
 | **Offline Mode** | ❌ | ✅ | e4all adds an **Online Mode** toggle right in the Open to LAN menu so offline accounts can join. |
+| **UUID Fixer** | ❌ | ✅ | In **False + UUID Fix** mode, resolves real Mojang UUIDs for joining players so premium accounts keep their inventories, advancements, and stats (falls back to offline UUIDs). |
 | **Simple Voice Chat (SVC)** | ❌ | ✅ | Voice chat works over P2P. |
 | **Android** | ❌ | ✅ | Works on Android Java launchers like PojavLauncher. |
 | **ARM64 Desktop** | ❌ | ✅ | ARM64 (like Snapdragon) support on Windows, Linux and macOS. |

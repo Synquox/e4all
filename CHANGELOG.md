@@ -1,6 +1,12 @@
 # Changelog
 
 
+## 2.6.0
+
+* Added UUID Fixer to resolve real Mojang UUIDs for offline-mode players (with async lookups, persistent TTL caching, and offline-UUID fallback across modern and legacy builds).
+* Fixed a glitch that prevented joining public multiplayer servers unrelated to e4all.
+
+
 ## 2.5.5
 
 * Updated the Discord invite link in `fabric.mod.json`.

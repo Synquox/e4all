@@ -54,6 +54,38 @@ public final class DialtoneTicketCache {
         ENTRIES.put(host, new Entry(ticket, System.currentTimeMillis()));
     }
 
+    public static String normalizeShortCode(String host) {
+        if (host == null || host.indexOf('.') >= 0 || host.indexOf(':') >= 0) {
+            return null;
+        }
+        String trimmed = host.trim();
+        boolean hasSeparator = trimmed.indexOf('-') >= 0 || trimmed.indexOf(' ') >= 0;
+        String s = trimmed.replace("-", "").replace(" ", "");
+        if (s.length() != 8) {
+            return null;
+        }
+        boolean hasDigit = false;
+        StringBuilder sb = new StringBuilder(9);
+        for (int i = 0; i < 8; i++) {
+            if (i == 4) sb.append('-');
+            char c = Character.toUpperCase(s.charAt(i));
+            if (c == 'O') c = '0';
+            else if (c == 'I' || c == 'L') c = '1';
+            if (c >= '0' && c <= '9') {
+                hasDigit = true;
+                sb.append(c);
+            } else if (c >= 'A' && c <= 'Z' && c != 'U') {
+                sb.append(c);
+            } else {
+                return null;
+            }
+        }
+        if (!hasSeparator && !hasDigit) {
+            return null;
+        }
+        return sb.toString();
+    }
+
     private static final class Entry {
         final String ticket;
         final long atMs;

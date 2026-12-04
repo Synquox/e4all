@@ -52,7 +52,7 @@ public class ServerNameResolverMixin {
                         e4all$smuggleTicket(serverAddress, cleanHost.substring(3));
                         return Optional.of(serverAddress);
                     }
-                    String normalizedCode = e4all$normalizeShortCode(cleanHost);
+                    String normalizedCode = link.e4all.DialtoneTicketCache.normalizeShortCode(cleanHost);
                     if (normalizedCode != null) {
                         link.e4all.DialtoneTicketCache.Lookup cached = link.e4all.DialtoneTicketCache.fresh(normalizedCode);
                         if (cached != null) {
@@ -162,9 +162,12 @@ public class ServerNameResolverMixin {
                     .orElseGet(() -> new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), serverAddress.getPort()));
             return Optional.of(ResolvedServerAddress.from(new SmugglersInetSocketAddress(socketAddress, smuggledTicket)));
         }
-        String host = serverAddress.getHost();
-        if (host != null && (host.trim().startsWith("v1_") || e4all$normalizeShortCode(host) != null)) {
-            return Optional.empty();
+        if (Config.INSTANCE.dialtonePlayerEnabled.value()
+                && !(link.e4all.AndroidDetector.isAndroid() && !link.e4all.AndroidNatives.hasIrohNative())) {
+            String host = serverAddress.getHost();
+            if (host != null && (host.trim().startsWith("v1_") || link.e4all.DialtoneTicketCache.normalizeShortCode(host) != null)) {
+                return Optional.empty();
+            }
         }
         return instance.resolve(serverAddress);
     }
@@ -173,38 +176,5 @@ public class ServerNameResolverMixin {
     private static void e4all$smuggleTicket(ServerAddress serverAddress, String ticket) {
         ((TicketSmuggler) (Object) serverAddress).e4mc$setSmuggledTicket(ticket);
         VoiceBridge.setPendingDialtoneTicket(ticket);
-    }
-
-    @Unique
-    private static String e4all$normalizeShortCode(String host) {
-        if (host == null || host.indexOf('.') >= 0 || host.indexOf(':') >= 0) {
-            return null;
-        }
-        String trimmed = host.trim();
-        boolean hasSeparator = trimmed.indexOf('-') >= 0 || trimmed.indexOf(' ') >= 0;
-        String s = trimmed.replace("-", "").replace(" ", "");
-        if (s.length() != 8) {
-            return null;
-        }
-        boolean hasDigit = false;
-        StringBuilder sb = new StringBuilder(9);
-        for (int i = 0; i < 8; i++) {
-            if (i == 4) sb.append('-');
-            char c = Character.toUpperCase(s.charAt(i));
-            if (c == 'O') c = '0';
-            else if (c == 'I' || c == 'L') c = '1';
-            if (c >= '0' && c <= '9') {
-                hasDigit = true;
-                sb.append(c);
-            } else if (c >= 'A' && c <= 'Z' && c != 'U') {
-                sb.append(c);
-            } else {
-                return null;
-            }
-        }
-        if (!hasSeparator && !hasDigit) {
-            return null;
-        }
-        return sb.toString();
     }
 }
