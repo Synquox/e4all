@@ -6,11 +6,14 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thank you for contributing a translation! Please check [existing translations](https://github.com/Synquox/e4all/tree/main/common/src/main/resources/assets/e4all/lang) before submitting.
+        Thank you for contributing a translation! Please check [existing translations](https://github.com/Synquox/e4all/tree/rererewrite/common/src/main/resources/assets/e4all/lang) before submitting.
+
+        > [!IMPORTANT]
+        > AI-generated translations are not allowed.
 
         **How to translate:**
-        1. Open the English source file: [`en_us.json`](https://github.com/Synquox/e4all/blob/rererewrite/common/src/main/resources/assets/e4all/lang/en_us.json).
-        2. Copy its contents and translate the values on the right side (keep all JSON keys, `%s`/`%d` placeholders, and `§` color codes unchanged).
+        1. Open the language file you want to translate in the [`lang`](https://github.com/Synquox/e4all/tree/rererewrite/common/src/main/resources/assets/e4all/lang) folder, check what hasn't been translated yet, and translate the English entries (keep all JSON keys, `%s`/`%d` placeholders, and `§` color codes unchanged).
+        2. If you can't find your language code, create a new file by copying [`en_us.json`](https://github.com/Synquox/e4all/blob/rererewrite/common/src/main/resources/assets/e4all/lang/en_us.json) and translating its values.
         3. Paste or attach the translated JSON below, or open a Pull Request directly if you prefer!
 
   - type: input
