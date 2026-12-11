@@ -18,6 +18,18 @@ dependencies {
     implementation("io.netty:netty-all:4.2.9.Final")
     implementation("link.e4mc:iroh-java:${rootProject.iroh_java_version}")
     compileOnly "de.maxhenkel.voicechat:voicechat-api:2.5.31"
+
+    testImplementation platform("org.junit:junit-bom:5.11.4")
+    testImplementation "org.junit.jupiter:junit-jupiter"
+    testRuntimeOnly "org.junit.platform:junit-platform-launcher"
+}
+
+test {
+    useJUnitPlatform()
+    testLogging {
+        events "failed"
+        exceptionFormat "full"
+    }
 }
 
 configurations {

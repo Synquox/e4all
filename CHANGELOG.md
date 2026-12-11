@@ -1,6 +1,15 @@
 # Changelog
 
 
+## 2.6.1-beta
+
+* Added Minecraft 26.4 ("Deep Freeze") support for Fabric and NeoForge.
+* Fabric 26.4 support uses the modern build (no Fabric API required); NeoForge 26.4 support requires NeoForge 26.4.0.0-beta or newer.
+* Forge stays on 1.18.x - 26.3 for now, since MinecraftForge has not published a 26.4 build yet.
+* Updated the supported-versions table in the README.
+* Fixed a Simple Voice Chat bug.
+
+
 ## 2.6.0
 
 * Added UUID Fixer to resolve real Mojang UUIDs for offline-mode players (with async lookups, persistent TTL caching, and offline-UUID fallback across modern and legacy builds).

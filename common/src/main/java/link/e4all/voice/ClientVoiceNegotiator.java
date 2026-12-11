@@ -57,6 +57,7 @@ public final class ClientVoiceNegotiator {
     private volatile ScheduledFuture<?> lateDialCutoffTimeout;
     private final AtomicReference<ScheduledFuture<?>> activeAutoReconnect = new AtomicReference<>();
     private final AtomicInteger autoReconnectAttempts = new AtomicInteger(0);
+    private volatile boolean autoReconnectPending = false;
     private volatile long connectedAtMs = 0L;
     private volatile boolean negotiating = false;
     private volatile boolean connectedMessageShown = false;
@@ -364,11 +365,33 @@ public final class ClientVoiceNegotiator {
 
         if (!stopped && dialGeneration.get() == gen) {
             E4allClient.LOGGER.error("e4all voice: Dialtone voice dial failed", t);
+            // Retry with a fresh host ticket after a dial failure.
+            int attempt = autoReconnectAttempts.incrementAndGet();
+            if (attempt <= MAX_AUTO_RECONNECTS && VoiceBridge.hasSvc()
+                    && !AndroidDetector.isAndroid() && isSessionAlive()) {
+                autoReconnectPending = true;
+                long delayMs = AUTO_RECONNECT_DELAY_MS * attempt;
+                long expectedGen = dialGeneration.get();
+                E4allClient.LOGGER.warn(
+                        "e4all voice: renegotiating voice after dial failure (attempt {}/{}) in {}ms; "
+                                + "requesting a fresh ticket from the host",
+                        attempt, MAX_AUTO_RECONNECTS, delayMs);
+                cancelAutoReconnect();
+                ScheduledFuture<?> scheduled = WATCHDOG.schedule(() -> {
+                    if (stopped || dialGeneration.get() != expectedGen || !isSessionAlive()) return;
+                    if (negotiating || (voiceChannel != null && voiceChannel.isActive())) return;
+                    executeRetry(false);
+                }, delayMs, TimeUnit.MILLISECONDS);
+                activeAutoReconnect.set(scheduled);
+            } else {
+                autoReconnectPending = false;
+                E4allClient.LOGGER.warn("e4all voice: Dialtone voice dial failed (renegotiation exhausted)");
+                reportFailure(VoiceFailure.TRANSPORT_UNAVAILABLE);
+            }
             if (resultSent.compareAndSet(false, true)) {
                 VoiceControl.sendToServer(VoiceControl.encodeResult(
                         false, VoiceControl.TRANSPORT_DIALTONE, 0,
                         VoiceFailure.TRANSPORT_UNAVAILABLE, List.of()));
-                reportFailure(VoiceFailure.TRANSPORT_UNAVAILABLE);
             }
         }
         if (ch != null) {
@@ -455,6 +478,7 @@ public final class ClientVoiceNegotiator {
         } else {
             E4allClient.LOGGER.warn("e4all voice: READY - voice failed (failure={})",
                     failure != null ? failure.logTag : "unknown");
+            if (autoReconnectPending) return;
             if (voiceChannel == null || !voiceChannel.isActive()) {
                 reportFailure(failure);
             } else {
@@ -503,6 +527,7 @@ public final class ClientVoiceNegotiator {
     }
 
     private void reportFailure(VoiceFailure failure) {
+        autoReconnectPending = false;
         negotiationFailed = true;
         DialtoneClientVoicechatSocket.clearPending();
         if (stopped || !isSessionAlive()) return;
@@ -512,7 +537,10 @@ public final class ClientVoiceNegotiator {
     }
 
     private void reportSuccess(byte transport, int rttMs) {
+        autoReconnectPending = false;
         negotiationFailed = false;
+        autoReconnectAttempts.set(0);
+        cancelAutoReconnect();
         failureMessageShown.set(false);
         if (!connectedMessageShown) {
             connectedAtMs = System.currentTimeMillis();
@@ -536,6 +564,7 @@ public final class ClientVoiceNegotiator {
         }
         E4allClient.LOGGER.info("e4all voice: retrying voice negotiation on request");
         if (resetAutoReconnect) {
+            autoReconnectPending = false;
             cancelAutoReconnect();
             autoReconnectAttempts.set(0);
         }
@@ -561,6 +590,7 @@ public final class ClientVoiceNegotiator {
         negotiating = false;
         offerSeen = false;
         stopped = true;
+        autoReconnectPending = false;
         autoReconnectAttempts.set(0);
         cancelAutoReconnect();
         dialGeneration.incrementAndGet();

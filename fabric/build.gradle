@@ -156,7 +156,7 @@ publishing {
 
 publishMods {
     file = remapJar.archiveFile
-    type = STABLE
+    type = project.version.toString().contains("-beta") ? BETA : STABLE
     changelog = rootProject.ext.getLatestChangelog()
 
     // Uncomment your desired platform(s)

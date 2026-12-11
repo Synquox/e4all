@@ -447,16 +447,14 @@ public class QuiclimeSession {
         try {
             int port = localPort();
             if (port <= 0) {
-                port = 25565;
+                port = JoinAddress.DEFAULT_PORT;
             }
             String cleanDomain = domain;
-            if (domain.contains(":")) {
-                int idx = domain.lastIndexOf(':');
-                try {
-                    port = Integer.parseInt(domain.substring(idx + 1));
-                    cleanDomain = domain.substring(0, idx);
-                } catch (NumberFormatException ignored) {}
-            }
+            try {
+                JoinAddress address = JoinAddress.parse(domain);
+                cleanDomain = address.host();
+                port = address.portOr(port);
+            } catch (IllegalArgumentException ignored) {}
 
             boolean isOffline = Config.INSTANCE.offlineMode.value();
             boolean isUuidFix = Config.INSTANCE.uuidFixer.value();

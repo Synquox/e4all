@@ -40,6 +40,15 @@ public final class E4allTunnels {
         }
     }
 
+    /** Whether this is an integrated-server connection. */
+    public static boolean isLocal(Connection connection) {
+        try {
+            return channelOf(connection) instanceof io.netty.channel.local.LocalChannel;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     private static Channel channelOf(Connection connection) {
         if (connection instanceof DialtoneConnectionExtensions ext) {
             return ext.e4mc$channel();

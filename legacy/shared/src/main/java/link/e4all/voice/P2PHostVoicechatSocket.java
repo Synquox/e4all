@@ -36,7 +36,7 @@ public final class P2PHostVoicechatSocket implements VoicechatSocket, VoiceConne
     @Override
     public void open(int port, String bindAddress) throws Exception {
         this.manager.setPacketConsumer(this);
-        HostVoiceNegotiator.INSTANCE.ensureVoiceEndpointAsync();
+        // HostVoiceNegotiator opens the endpoint when a guest sends HELLO.
         LOGGER.info("[e4all-vc#{}] open(requestedPort={}, bindAddress='{}')", instanceId, port, bindAddress);
 
         InetAddress bind;

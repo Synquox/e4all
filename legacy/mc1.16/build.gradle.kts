@@ -105,7 +105,7 @@ subprojects {
 }
 
 publishMods {
-    type = STABLE
+    type = if (modVersion.contains("-beta")) BETA else STABLE
     changelog = getLatestChangelog()
     version = "${modVersion}+1.16.5"
 

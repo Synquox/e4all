@@ -91,13 +91,16 @@ public final class E4allVoicechatPlugin implements VoicechatPlugin {
                 return false;
             }
             net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
-            if (mc.hasSingleplayerServer()) {
+            if (mc.hasSingleplayerServer() || mc.getSingleplayerServer() != null) {
+                return false;
+            }
+            net.minecraft.network.Connection clientConn = Mirror.getClientConnection();
+            if (clientConn != null && link.e4all.E4allTunnels.isLocal(clientConn)) {
                 return false;
             }
             if (VoiceBridge.hasPendingDialtoneTicket()) {
                 return true;
             }
-            net.minecraft.network.Connection clientConn = Mirror.getClientConnection();
             return clientConn != null
                     && (link.e4all.E4allTunnels.isTunnel(clientConn)
                     || clientConn.getRemoteAddress() instanceof link.e4all.dialtone.DialtoneAddress);

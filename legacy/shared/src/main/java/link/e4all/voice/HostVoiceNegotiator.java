@@ -186,6 +186,7 @@ public final class HostVoiceNegotiator {
 
     private void pollTicketAndSendOffer(final UUID playerUuid, final String playerName, final int attempt) {
         String ticket = refreshVoiceTicket();
+        // Wait for the endpoint address before sending the offer.
         if (ticket != null && !ticket.isEmpty()) {
             dispatchOffer(playerUuid, playerName, VoiceControl.TRANSPORT_DIALTONE, ticket, null);
             return;
@@ -198,10 +199,7 @@ public final class HostVoiceNegotiator {
     }
 
     private String refreshVoiceTicket() {
-        String current = voiceTicket;
-        if (current != null && !current.isEmpty()) {
-            return current;
-        }
+        // Use the current address so fresh offers include available relay routes.
         DialtoneServerChannel ch = voiceServerChannel;
         if (ch != null && ch.isActive() && ch.getEndpoint() != null) {
             String addr = ch.getEndpoint().address();
@@ -210,7 +208,15 @@ public final class HostVoiceNegotiator {
                 return addr;
             }
         }
-        return null;
+        String current = voiceTicket;
+        return (current != null && !current.isEmpty()) ? current : null;
+    }
+
+    public boolean hasOpenVoiceSession() {
+        if (!negotiations.isEmpty()) {
+            return true;
+        }
+        return VoiceConnectionManager.INSTANCE.activeStreamCount() > 0;
     }
 
     private void dispatchOffer(final UUID playerUuid, final String playerName,

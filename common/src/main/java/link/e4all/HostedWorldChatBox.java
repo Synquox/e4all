@@ -3,8 +3,6 @@ package link.e4all;
 import net.minecraft.ChatFormatting;
 import net.minecraft.network.chat.Component;
 
-import java.util.Locale;
-
 public final class HostedWorldChatBox {
     private HostedWorldChatBox() {}
 
@@ -70,32 +68,15 @@ public final class HostedWorldChatBox {
     public static boolean isPublishStarted(Component component) {
         if (component == null) return false;
         try {
-            String key = DisconnectScreens.translationKeyOf(component);
-            if (key != null && (key.equals("commands.publish.started") || key.equals("commands.publish.success") || key.startsWith("commands.publish."))) {
+            if (PublishNoticeMatcher.isPublishNotice(DisconnectScreens.translationKeyOf(component), null)) {
                 return true;
             }
             for (Component sibling : Mirror.getSiblings(component)) {
-                String sibKey = DisconnectScreens.translationKeyOf(sibling);
-                if (sibKey != null && (sibKey.equals("commands.publish.started") || sibKey.equals("commands.publish.success") || sibKey.startsWith("commands.publish."))) {
+                if (PublishNoticeMatcher.isPublishNotice(DisconnectScreens.translationKeyOf(sibling), null)) {
                     return true;
                 }
             }
-            String text = Mirror.getString(component);
-            if (text == null) return false;
-            String lower = text.toLowerCase(Locale.ROOT);
-            if (lower.startsWith("local game hosted on port") || lower.contains("hosted on port") || lower.startsWith("this world is now open to lan")) {
-                return true;
-            }
-            if (lower.contains("world successfully hosted") || lower.contains("world hosted successfully")) {
-                return true;
-            }
-            if (lower.startsWith("lokales spiel auf port") || lower.contains("gehostet auf port") || lower.contains("erfolgreich im lan freigegeben")) {
-                return true;
-            }
-            if (lower.startsWith("partie locale") || lower.startsWith("partida local")) {
-                return true;
-            }
-            return false;
+            return PublishNoticeMatcher.isPublishNotice(null, Mirror.getString(component));
         } catch (Throwable t) {
             return false;
         }

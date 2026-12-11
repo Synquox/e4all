@@ -118,7 +118,7 @@ components.java {
 
 publishMods {
     changelog = rootProject.ext.getLatestChangelog()
-    type = STABLE
+    type = project.version.toString().contains("-beta") ? BETA : STABLE
 
     curseforge {
         accessToken = providers.environmentVariable("CURSEFORGE_TOKEN").orElse(providers.gradleProperty("curseforgeApiToken")).orElse("")

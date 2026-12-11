@@ -233,6 +233,11 @@ public class DialtoneServerChannel extends AbstractServerChannel {
         try {
             if (!Agnos.isClient()) return;
             if (!voiceMode) return;
+            if (!link.e4all.voice.HostVoiceNegotiator.INSTANCE.hasOpenVoiceSession()) {
+                // Ignore stale endpoint failures when no voice session is active.
+                E4allClient.LOGGER.debug("e4all voice: ignoring voice endpoint error with no active voice session");
+                return;
+            }
             Throwable nativeCause = cause;
             while (nativeCause != null && !(nativeCause instanceof NativeException)) {
                 nativeCause = nativeCause.getCause();
