@@ -1,0 +1,190 @@
+package link.e4all.p2p;
+
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.Collections;
+import java.util.List;
+import java.util.Locale;
+
+public final class ConnectionCode {
+    public static final String PREFIX_V1 = "v1_";
+    public static final long DEFAULT_MAX_AGE_MS = 6L * 60L * 60L * 1000L; // 6h
+
+    private ConnectionCode() {}
+
+    public enum Kind {
+        LONG_DIRECT,
+        SHORT_INVITE,
+        INVALID
+    }
+
+    public record Parsed(
+            Kind kind,
+            String rawInput,
+            String irohTicket,
+            String shortCode,
+            List<DirectCandidate> candidates,
+            long createdAtMs,
+            String errorMessage
+    ) {
+        public boolean isValid() {
+            return kind != Kind.INVALID && errorMessage == null;
+        }
+
+        public boolean isStale(long nowMs, long maxAgeMs) {
+            return createdAtMs > 0 && maxAgeMs > 0 && (nowMs - createdAtMs) > maxAgeMs;
+        }
+
+        public boolean hasDirectIpCandidates() {
+            for (DirectCandidate c : candidates) {
+                if (!c.isTicket()) return true;
+            }
+            return false;
+        }
+
+        public boolean hasGlobalIpv6() {
+            return DirectAddressDiscovery.containsGlobalIpv6(candidates);
+        }
+    }
+
+    public static String encodeLongCode(String rawIrohTicket, List<DirectCandidate> directCandidates, long createdAtMs) {
+        if (rawIrohTicket == null || rawIrohTicket.isBlank()) {
+            throw new IllegalArgumentException("iroh ticket must not be blank");
+        }
+        String ticket = rawIrohTicket.trim();
+        if (ticket.startsWith(PREFIX_V1)) {
+            ticket = ticket.substring(PREFIX_V1.length());
+        }
+        int hash = ticket.indexOf('#');
+        if (hash >= 0) {
+            ticket = ticket.substring(0, hash);
+        }
+        if (directCandidates == null || directCandidates.isEmpty()) {
+            return PREFIX_V1 + ticket;
+        }
+        StringBuilder meta = new StringBuilder();
+        meta.append("t=").append(createdAtMs > 0 ? createdAtMs : System.currentTimeMillis());
+        for (DirectCandidate c : directCandidates) {
+            if (c.isTicket()) continue;
+            meta.append(";c=").append(c.type().name()).append('|').append(c.host()).append('|').append(c.port());
+        }
+        String encoded = Base64.getUrlEncoder().withoutPadding()
+                .encodeToString(meta.toString().getBytes(StandardCharsets.UTF_8));
+        return PREFIX_V1 + ticket + "#" + encoded;
+    }
+
+    public static Parsed parse(String input) {
+        return parse(input, System.currentTimeMillis(), DEFAULT_MAX_AGE_MS);
+    }
+
+    public static Parsed parse(String input, long nowMs, long maxAgeMs) {
+        if (input == null || input.isBlank()) {
+            return new Parsed(Kind.INVALID, "", null, null, List.of(), 0L,
+                    "Connection code is empty.");
+        }
+        String trimmed = input.trim();
+        String lower = trimmed.toLowerCase(Locale.ROOT);
+        if (lower.endsWith(".e4all")) {
+            trimmed = trimmed.substring(0, trimmed.length() - 6);
+        }
+
+        if (trimmed.startsWith(PREFIX_V1)) {
+            String body = trimmed.substring(PREFIX_V1.length()).trim();
+            if (body.isEmpty()) {
+                return new Parsed(Kind.INVALID, input, null, null, List.of(), 0L,
+                        "That code looks incomplete.");
+            }
+            String ticket = body;
+            String metaPart = null;
+            int hashIdx = body.indexOf('#');
+            if (hashIdx >= 0) {
+                ticket = body.substring(0, hashIdx).trim();
+                metaPart = body.substring(hashIdx + 1).trim();
+            }
+            if (ticket.isEmpty()) {
+                return new Parsed(Kind.INVALID, input, null, null, List.of(), 0L,
+                        "That code looks incomplete.");
+            }
+            List<DirectCandidate> candidates = new ArrayList<>();
+            long createdAtMs = 0L;
+            if (metaPart != null && !metaPart.isEmpty()) {
+                try {
+                    String decoded = new String(Base64.getUrlDecoder().decode(metaPart), StandardCharsets.UTF_8);
+                    String[] parts = decoded.split(";");
+                    for (String part : parts) {
+                        if (part.startsWith("t=")) {
+                            createdAtMs = Long.parseLong(part.substring(2));
+                        } else if (part.startsWith("c=")) {
+                            String[] fields = part.substring(2).split("\\|", 3);
+                            if (fields.length == 3) {
+                                DirectCandidate.CandidateType type = DirectCandidate.CandidateType.valueOf(fields[0]);
+                                String host = fields[1];
+                                int port = Integer.parseInt(fields[2]);
+                                candidates.add(DirectCandidate.address(type, host, port, createdAtMs));
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) {
+                    return new Parsed(Kind.INVALID, input, ticket, null, List.of(), 0L,
+                            "That code looks invalid.");
+                }
+            }
+            candidates.add(DirectCandidate.irohTicket(ticket, createdAtMs > 0 ? createdAtMs : nowMs));
+            Collections.sort(candidates);
+            if (createdAtMs > 0 && maxAgeMs > 0 && (nowMs - createdAtMs) > maxAgeMs) {
+                return new Parsed(Kind.LONG_DIRECT, input, ticket, null,
+                        Collections.unmodifiableList(candidates), createdAtMs,
+                        "Long connection code appears stale (older than " + (maxAgeMs / 60_000L)
+                                + " minutes). Ask the host for a fresh share code.");
+            }
+            return new Parsed(Kind.LONG_DIRECT, input, ticket, null,
+                    Collections.unmodifiableList(candidates), createdAtMs, null);
+        }
+
+        String shortCode = normalizeShortCode(trimmed);
+        if (shortCode != null) {
+            return new Parsed(Kind.SHORT_INVITE, input, null, shortCode, List.of(), 0L, null);
+        }
+
+        return new Parsed(Kind.INVALID, input, null, null, List.of(), 0L,
+                "Invalid code. Check the code and try again.");
+    }
+
+    public static String normalizeShortCode(String host) {
+        if (host == null || host.indexOf('.') >= 0 || host.indexOf(':') >= 0) {
+            return null;
+        }
+        String trimmed = host.trim();
+        boolean hasSeparator = trimmed.indexOf('-') >= 0 || trimmed.indexOf(' ') >= 0;
+        String s = trimmed.replace("-", "").replace(" ", "");
+        if (s.length() != 8) {
+            return null;
+        }
+        boolean hasDigit = false;
+        StringBuilder sb = new StringBuilder(9);
+        for (int i = 0; i < 8; i++) {
+            if (i == 4) {
+                sb.append('-');
+            }
+            char c = Character.toUpperCase(s.charAt(i));
+            if (c == 'O') {
+                c = '0';
+            } else if (c == 'I' || c == 'L') {
+                c = '1';
+            }
+            if (c >= '0' && c <= '9') {
+                hasDigit = true;
+                sb.append(c);
+            } else if (c >= 'A' && c <= 'Z' && c != 'U') {
+                sb.append(c);
+            } else {
+                return null;
+            }
+        }
+        if (!hasSeparator && !hasDigit) {
+            return null;
+        }
+        return sb.toString();
+    }
+}

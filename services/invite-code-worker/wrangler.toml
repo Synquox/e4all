@@ -1,0 +1,19 @@
+name = "e4all-invite-code-worker"
+main = "src/index.js"
+compatibility_date = "2024-12-01"
+
+[vars]
+DEFAULT_TTL_SECONDS = "3600"
+MAX_TTL_SECONDS = "86400"
+MAX_INVITE_LENGTH = "8192"
+CREATE_RATE_LIMIT_PER_MINUTE = "30"
+READ_RATE_LIMIT_PER_MINUTE = "60"
+ALLOWED_ORIGINS = "*"
+
+[[durable_objects.bindings]]
+name = "INVITE_STORE"
+class_name = "InviteStore"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["InviteStore"]

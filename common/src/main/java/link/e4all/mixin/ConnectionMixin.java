@@ -199,10 +199,9 @@ public abstract class ConnectionMixin implements DialtoneConnectionExtensions {
     private static ChannelFuture hijackConnect(Bootstrap instance, InetAddress inetHost, int inetPort, Operation<ChannelFuture> operation) {
         DialtoneAddress dialtoneAddress = e4mc$smuggledDialtoneAddress.get();
         if (dialtoneAddress != null) {
-            E4allClient.LOGGER.info("e4all: Dialtone ticket found; attempting direct game connection");
+            E4allClient.LOGGER.info("e4all: Dialtone ticket found; attempting direct-only P2P game connection");
             var ret = instance.connect(dialtoneAddress);
-            // Cleanup runs after connect returns.
-            return e4all$withRelayFallback(ret, new InetSocketAddress(inetHost, inetPort));
+            return e4all$withDirectOnlyFailure(ret);
         } else {
             return operation.call(instance, inetHost, inetPort);
         }
@@ -212,86 +211,99 @@ public abstract class ConnectionMixin implements DialtoneConnectionExtensions {
     private static ChannelFuture hijackConnectSocketAddress(Bootstrap instance, SocketAddress remoteAddress, Operation<ChannelFuture> operation) {
         DialtoneAddress dialtoneAddress = e4mc$smuggledDialtoneAddress.get();
         if (dialtoneAddress != null) {
-            E4allClient.LOGGER.info("e4all: Dialtone ticket found; attempting direct game connection");
+            E4allClient.LOGGER.info("e4all: Dialtone ticket found; attempting direct-only P2P game connection");
             var ret = instance.connect(dialtoneAddress);
-            // Cleanup runs after connect returns.
-            return e4all$withRelayFallback(ret, remoteAddress);
+            return e4all$withDirectOnlyFailure(ret);
         } else {
             return operation.call(instance, remoteAddress);
         }
     }
 
     @Unique
-    private static ChannelFuture e4all$withRelayFallback(ChannelFuture directFuture, SocketAddress relayAddress) {
-        Class<?> originalChannelClass = e4mc$originalChannelClass.get();
-        EventLoopGroup originalGroup = e4mc$originalGroup.get();
-        ChannelHandler originalHandler = e4mc$originalHandler.get();
+    private static ChannelFuture e4all$withDirectOnlyFailure(ChannelFuture directFuture) {
         e4mc$originalChannelClass.remove();
         e4mc$originalGroup.remove();
         e4mc$originalHandler.remove();
-        if (originalChannelClass == null || originalGroup == null || originalHandler == null) {
-            E4allClient.LOGGER.warn("e4all: missing Minecraft connection setup for relay fallback (channel={}, group={}, handler={})",
-                    originalChannelClass != null, originalGroup != null, originalHandler != null);
-            return directFuture;
-        }
         EventLoop eventLoop = directFuture.channel().eventLoop();
         DefaultChannelPromise result = new DefaultChannelPromise(directFuture.channel(), eventLoop);
-        java.util.concurrent.atomic.AtomicBoolean fallbackStarted = new java.util.concurrent.atomic.AtomicBoolean(false);
-        Runnable startFallback = () -> {
-            if (!fallbackStarted.compareAndSet(false, true)) {
-                return;
-            }
-            E4allClient.LOGGER.info("e4all: Dialtone game connection failed; retrying through the e4mc relay");
-            try {
-                @SuppressWarnings("unchecked")
-                Class<? extends Channel> vanillaChannelClass = (Class<? extends Channel>) originalChannelClass;
-                Bootstrap fallbackBootstrap = new Bootstrap()
-                        .group(originalGroup)
-                        .channel(vanillaChannelClass)
-                        .handler(originalHandler);
-                ChannelFuture fallback = fallbackBootstrap.connect(relayAddress);
-                fallback.addListener(f -> {
-                    if (f.isSuccess()) {
-                        E4allClient.LOGGER.info("e4all: connected through the relay after Dialtone failed");
-                        result.trySuccess();
-                    } else {
-                        E4allClient.LOGGER.warn("e4all: relay fallback also failed", f.cause());
-                        result.tryFailure(f.cause());
-                    }
-                });
-            } catch (Throwable t) {
-                E4allClient.LOGGER.warn("e4all: could not prepare the relay fallback connect", t);
-                result.tryFailure(t);
-            }
-        };
-        long fallbackTimeoutMs = 15_000L;
+        java.util.concurrent.atomic.AtomicBoolean timedOut = new java.util.concurrent.atomic.AtomicBoolean(false);
+        long connectTimeoutMs = 15_000L;
         java.util.concurrent.ScheduledFuture<?> timeout = eventLoop.schedule(() -> {
             if (directFuture.isDone() || result.isDone()) {
                 return;
             }
-            E4allClient.LOGGER.warn("e4all: direct connection did not complete within {} ms, falling back to the relay", fallbackTimeoutMs);
+            timedOut.set(true);
+            String msg = "Direct P2P connection timed out after " + connectTimeoutMs
+                    + " ms (relays are disabled). If the host is on a mobile hotspot/CGNAT and you are on a different IPv4-only network, direct P2P cannot punch through without IPv6, UPnP/NAT-PMP/PCP, or UDP port forwarding.";
+            E4allClient.LOGGER.warn("e4all: {}", msg);
+            // fail promise before closing so ConnectScreen doesn't hit an NPE on ClosedChannelException
+            result.tryFailure(new java.io.IOException(msg));
             try {
                 directFuture.cancel(false);
                 directFuture.channel().close();
             } catch (Throwable ignored) {}
-            startFallback.run();
-        }, fallbackTimeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS);
+        }, connectTimeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS);
         directFuture.addListener(f -> {
             try {
                 if (!timeout.isDone()) timeout.cancel(false);
             } catch (Throwable ignored) {}
             if (f.isSuccess()) {
-                E4allClient.LOGGER.info("e4all: Dialtone game connection established");
+                if (timedOut.get() || result.isDone()) {
+                    try {
+                        directFuture.channel().close();
+                    } catch (Throwable ignored) {}
+                    return;
+                }
+                E4allClient.LOGGER.info("e4all: direct P2P game connection established");
                 result.trySuccess();
             } else {
-                E4allClient.LOGGER.warn("e4all: direct connection failed ({}), falling back to the relay", String.valueOf(f.cause()));
+                if (timedOut.get() || result.isDone()) {
+                    return;
+                }
+                Throwable cause = f.cause();
+                String detail = e4all$describeConnectFailure(cause);
+                E4allClient.LOGGER.warn("e4all: direct P2P connection failed (relays are disabled): {}", detail);
+                result.tryFailure(e4all$ensureNonNullMessage(cause, detail));
                 try {
                     directFuture.channel().close();
                 } catch (Throwable ignored) {}
-                startFallback.run();
             }
         });
         return result;
+    }
+
+    @Unique
+    private static String e4all$describeConnectFailure(Throwable cause) {
+        if (cause == null) {
+            return "Direct P2P connection failed (relays are disabled).";
+        }
+        String msg = cause.getMessage();
+        if (msg != null && !msg.isBlank()) {
+            return msg;
+        }
+        Throwable curr = cause.getCause();
+        while (curr != null) {
+            String nested = curr.getMessage();
+            if (nested != null && !nested.isBlank()) {
+                return nested;
+            }
+            curr = curr.getCause();
+        }
+        return cause instanceof java.nio.channels.ClosedChannelException
+                ? "Direct P2P connection closed before establishing (relays are disabled)."
+                : "Direct P2P connection failed (" + cause.getClass().getSimpleName() + "; relays are disabled).";
+    }
+
+    @Unique
+    private static Throwable e4all$ensureNonNullMessage(Throwable cause, String fallbackDetail) {
+        if (cause != null && cause.getMessage() != null && !cause.getMessage().isBlank()) {
+            return cause;
+        }
+        java.io.IOException wrapped = new java.io.IOException(fallbackDetail);
+        if (cause != null) {
+            wrapped.initCause(cause);
+        }
+        return wrapped;
     }
 
     @Inject(method = {"connect", "connectToServer", "m_290025_", "m_129493_"}, at = @At("RETURN"), require = 0)
@@ -460,7 +472,16 @@ public abstract class ConnectionMixin implements DialtoneConnectionExtensions {
     private void e4all$friendlyIoDisconnectReasonModern(Connection instance, @Coerce Object details, Operation<Void> original) {
         if (details != null) {
             try {
-                String text = details.toString();
+                String text = null;
+                try {
+                    Object reasonObj = details.getClass().getMethod("reason").invoke(details);
+                    if (reasonObj instanceof Component reasonComponent) {
+                        text = link.e4all.Mirror.getString(reasonComponent);
+                    }
+                } catch (Throwable ignored) {}
+                if (text == null || text.isEmpty()) {
+                    text = details.toString();
+                }
                 if (e4all$isRelayChannel(channel) && e4all$isSafeCustomPayloadDecodeFailure(text)) {
                     long count = e4all$swallowedDecodeErrors.incrementAndGet();
                     E4allClient.LOGGER.warn("e4all: skipped unreadable custom payload on relay connection ({} total): {}",
@@ -470,6 +491,10 @@ public abstract class ConnectionMixin implements DialtoneConnectionExtensions {
                 if (text.contains("SocketException") || text.contains("IOException")
                         || text.contains("NativeException") || text.contains("CompletionException")) {
                     String detail = text.substring(text.lastIndexOf(':') + 1).trim();
+                    int reportMarker = detail.indexOf("]}, report=");
+                    if (reportMarker >= 0) {
+                        detail = detail.substring(0, reportMarker).trim();
+                    }
                     if (detail.isEmpty() || detail.equals(text)) detail = text;
                     link.e4all.E4allClient.LOGGER.warn("e4all: replaced raw IO disconnect reason '{}' with a friendly message", text);
                     instance.disconnect(Component.translatable("text.e4all_minecraft.connectionLost", detail));

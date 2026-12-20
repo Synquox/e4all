@@ -22,14 +22,14 @@ ext {
     modernForgeMcVersions = [
         "1.20.5", "1.20.6",
         "1.21", "1.21.1", "1.21.2", "1.21.3", "1.21.4", "1.21.5", "1.21.6", "1.21.7", "1.21.8", "1.21.9", "1.21.10", "1.21.11",
-        "26.1", "26.1.1", "26.1.2", "26.2", "26.3"
+        "26.1", "26.1.1", "26.1.2", "26.2", "26.3", "26.4", "26.4.1"
     ]
     modernMcVersions = [
         "26.1", "26.1.1", "26.1.2", "26.2", "26.3-snapshot-9", "26.3",
         "26.4-snapshot-1", "26.4-snapshot-2", "26.4-snapshot-3", "26.4-snapshot-4", "26.4-snapshot-5",
-        "26.4-pre-1", "26.4-pre-2", "26.4-pre-3", "26.4-rc-1", "26.4-rc-2", "26.4"
+        "26.4-pre-1", "26.4-pre-2", "26.4-pre-3", "26.4-rc-1", "26.4-rc-2", "26.4", "26.4.1"
     ]
-    neoforgeMcVersions = legacyMcVersions + modernForgeMcVersions + ["26.4-snapshot-1", "26.4-snapshot-2", "26.4-snapshot-3", "26.4-snapshot-4", "26.4-snapshot-5", "26.4-pre-1", "26.4-pre-2", "26.4-pre-3", "26.4-rc-1", "26.4-rc-2", "26.4"]
+    neoforgeMcVersions = legacyMcVersions + modernForgeMcVersions + ["26.4-snapshot-1", "26.4-snapshot-2", "26.4-snapshot-3", "26.4-snapshot-4", "26.4-snapshot-5", "26.4-pre-1", "26.4-pre-2", "26.4-pre-3", "26.4-rc-1", "26.4-rc-2"]
     forgeLegacyMcVersions = legacyMcVersions
     forgeMcVersions = legacyMcVersions + modernForgeMcVersions
 }

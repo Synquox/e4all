@@ -25,3 +25,6 @@ classes/
 # build logs
 logs/
 common/logs/
+node_modules/
+.wrangler/
+.dev.vars

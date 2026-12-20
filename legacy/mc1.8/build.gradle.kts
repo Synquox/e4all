@@ -186,10 +186,6 @@ publishMods {
         displayName = "e4all Legacy Fabric ${modVersion}+1.8.9"
 
         modLoaders.add("legacy-fabric")
-
-        requires {
-            slug = "legacy-fabric-api"
-        }
     }
 
     modrinth("modrinthOrnithe") {
@@ -206,9 +202,6 @@ publishMods {
         displayName = "e4all Legacy Ornithe ${modVersion}+1.8.9"
 
         modLoaders.add("ornithe")
-        requires {
-            slug = "legacy-fabric-api"
-        }
     }
 
     modrinth("modrinthForge") {

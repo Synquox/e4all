@@ -36,10 +36,10 @@ public class Config extends ReflectiveConfig {
     public final TrackedValue<Boolean> hideDomainInChat = this.value(false);
 
     @Comment("Whether to use the broker to get the best relay based on location or use a hard-coded relay.")
-    public final TrackedValue<Boolean> useBroker = this.value(true);
-    public final TrackedValue<String> brokerUrl = this.value("https://broker.e4mc.link/getBestRelay");
+    public final TrackedValue<Boolean> useBroker = this.value(false);
+    public final TrackedValue<String> brokerUrl = this.value("");
 
-    public final TrackedValue<String> relayHost = this.value("test.e4mc.link");
+    public final TrackedValue<String> relayHost = this.value("");
     public final TrackedValue<Integer> relayPort = this.value(25575);
 
     @Comment("Whether to enable sharing LAN worlds with e4all")
@@ -48,10 +48,10 @@ public class Config extends ReflectiveConfig {
     public final TrackedValue<Boolean> dialtoneHostEnabled = this.value(true);
     @Comment("Whether to enable Dialtone peer-to-peer connections as the player")
     public final TrackedValue<Boolean> dialtonePlayerEnabled = this.value(true);
-    @Comment("The URL to get the list of Iroh relays to use")
-    public final TrackedValue<String> dialtoneRelayMap = this.value("https://natives.e4mc.link/relaymap.json");
-    @Comment("URL of the invite code service for resolving e4all short codes")
-    public final TrackedValue<String> inviteCodeServiceUrl = this.value("https://invite.e4all.link");
+    @Comment("Disabled: direct P2P only, no relay maps")
+    public final TrackedValue<String> dialtoneRelayMap = this.value("");
+    @Comment("Disabled: direct P2P only, no remote invite service")
+    public final TrackedValue<String> inviteCodeServiceUrl = this.value("");
     @Comment("Whether to hide direct IP addresses from the relay")
     public final TrackedValue<Boolean> dialtoneSanitizeTicket = this.value(true);
     @Comment("Whether to enable peer-to-peer Simple Voice Chat bridging when both players use e4all")

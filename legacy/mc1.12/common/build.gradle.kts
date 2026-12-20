@@ -35,9 +35,6 @@ dependencies {
     implementation(project(":neth", configuration = "shadedElements"))
     shadowBundle(project(":neth", configuration = "shadedElements"))
 
-    implementation(project(":cloudflared"))
-    shadowBundle(project(":cloudflared", configuration = "shadedElements"))
-
     api(project(":shared"))
     shadowBundle(project(":shared"))
 

@@ -23,6 +23,7 @@ public final class VoiceControl {
     public static final byte MSG_RESULT        = 0x03;
     public static final byte MSG_READY         = 0x04;
     public static final byte MSG_RETRY_REQUEST = 0x05;
+    public static final byte MSG_PUNCH         = 0x06;
 
     public static final byte TRANSPORT_DIALTONE = 0;
     public static final byte TRANSPORT_UDP      = 1;
@@ -109,6 +110,25 @@ public final class VoiceControl {
         return new byte[]{MSG_RETRY_REQUEST};
     }
 
+    public static byte[] encodePunch(List<String> candidates, int delayMs) {
+        try {
+            ByteArrayOutputStream bos = new ByteArrayOutputStream(64);
+            DataOutputStream out = new DataOutputStream(bos);
+            out.writeByte(MSG_PUNCH);
+            out.writeInt(Math.max(0, delayMs));
+            out.writeShort(candidates != null ? candidates.size() : 0);
+            if (candidates != null) {
+                for (String c : candidates) {
+                    out.writeUTF(c);
+                }
+            }
+            out.flush();
+            return bos.toByteArray();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
     public static void handleServerPayload(final UUID playerUuid, final String playerName, final byte[] data) {
         if (playerUuid == null || data == null || data.length < 1) {
             return;
@@ -157,6 +177,16 @@ public final class VoiceControl {
                 case MSG_READY:
                     // Loopback on integrated server: client packet received by server listener
                     break;
+                case MSG_PUNCH: {
+                    int delayMs = in.readInt();
+                    int candCount = in.readUnsignedShort();
+                    List<String> candidates = new ArrayList<String>(candCount);
+                    for (int i = 0; i < candCount; i++) {
+                        candidates.add(in.readUTF());
+                    }
+                    HostVoiceNegotiator.INSTANCE.onPunch(playerUuid, playerName, candidates, delayMs);
+                    break;
+                }
                 default:
                     LOGGER.warn("e4all voice: unknown server-side control message type 0x{}",
                             Integer.toHexString(type & 0xFF));
@@ -213,6 +243,7 @@ public final class VoiceControl {
                     break;
                 case MSG_HELLO:
                 case MSG_RESULT:
+                case MSG_PUNCH:
                     // Loopback on integrated server: host received own broadcast/client message
                     break;
                 default:

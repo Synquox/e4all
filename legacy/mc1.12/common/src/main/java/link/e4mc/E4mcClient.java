@@ -1,10 +1,8 @@
 package link.e4mc;
 
-import dev.xhyrom.e4mc.cloudflared.CloudflaredWrapper;
 import io.netty.channel.ChannelHandler;
 import io.netty.channel.EventLoopGroup;
 import link.e4all.dialtone.DialtoneAmbientSession;
-import link.e4all.dialtone.DialtoneRelayMap;
 import link.e4all.natives.DesktopNatives;
 import link.e4all.voice.ClientVoiceNegotiator;
 import link.e4all.voice.HostVoiceNegotiator;
@@ -12,7 +10,6 @@ import link.e4all.voice.VoiceConnectionManager;
 import link.e4all.voice.VoiceEndpointStack;
 import link.e4mc.command.CommandE4mc;
 import link.e4mc.platform.Services;
-import link.e4mc.session.CloudflaredHostSession;
 import link.e4mc.session.E4mcSession;
 import link.e4mc.session.QuiclimeSession;
 import net.minecraft.client.Minecraft;
@@ -47,29 +44,14 @@ public class E4mcClient {
     private static volatile EventLoopGroup lastMcGroup;
     private static volatile MinecraftServer lastOwnerServer;
 
-    private static final Map<String, Integer> activeProxies = new ConcurrentHashMap<>();
-    private static final Map<String, CloudflaredWrapper> activeProxyProcesses = new ConcurrentHashMap<>();
-    private static final int MAX_ACTIVE_PROXIES = 16;
-    private static boolean cloudflaredAvailable = false;
-
     public static void init() {
         Config.INSTANCE.id();
         link.e4all.UuidFixer.configure(Services.AGNOS.configDir(), null);
-        DialtoneRelayMap.setUrl(Config.INSTANCE.dialtoneRelayMap.value());
         DesktopNatives.prepare(Services.AGNOS.configDir(), msg -> {
             if (Services.AGNOS.isClient()) {
                 sendClientMessage(new TextComponentString(msg));
             }
         });
-
-        try {
-            CloudflaredWrapper.init();
-            cloudflaredAvailable = true;
-        } catch (Exception e) {
-            LOGGER.error(e, "failed to initialize cloudflared");
-            LOGGER.error("cloudflared backend will be disabled; falling back to quiclime.");
-            cloudflaredAvailable = false;
-        }
 
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             synchronized (SESSION_LOCK) {
@@ -83,7 +65,6 @@ public class E4mcClient {
             ClientVoiceNegotiator.INSTANCE.stop();
             VoiceEndpointStack.INSTANCE.stop();
             DialtoneAmbientSession.INSTANCE.stop();
-            cleanupClientProxies();
         }, "e4all-legacy-shutdown-hook"));
     }
 
@@ -102,32 +83,6 @@ public class E4mcClient {
             }
         } catch (Throwable t) {
             LOGGER.warn(t, "Failed to dispatch client chat message");
-        }
-    }
-
-    private static void ensureProxyCapacity() {
-        if (activeProxies.size() >= MAX_ACTIVE_PROXIES) {
-            evictOldestProxy();
-        }
-    }
-
-    private static void evictOldestProxy() {
-        synchronized (activeProxies) {
-            if (activeProxies.isEmpty()) {
-                return;
-            }
-
-            String hostToEvict = activeProxies.keySet().iterator().next();
-            activeProxies.remove(hostToEvict);
-            CloudflaredWrapper wrapper = activeProxyProcesses.remove(hostToEvict);
-
-            if (wrapper != null) {
-                try {
-                    wrapper.stop();
-                } catch (Exception e) {
-                    LOGGER.error(e, "failed to stop cloudflared client proxy for host {} during eviction", hostToEvict);
-                }
-            }
         }
     }
 
@@ -162,16 +117,7 @@ public class E4mcClient {
                 existing.stop();
             }
 
-            if (Config.INSTANCE.backend.value() == Config.Backend.CLOUDFLARED) {
-                if (cloudflaredAvailable) {
-                    session = new CloudflaredHostSession();
-                } else {
-                    LOGGER.error("cloudflared backend selected in config, but cloudflared is not available. falling back to quiclime.");
-                    session = new QuiclimeSession(lastMcChildHandler, lastMcGroup, lastOwnerServer);
-                }
-            } else {
-                session = new QuiclimeSession(lastMcChildHandler, lastMcGroup, lastOwnerServer);
-            }
+            session = new QuiclimeSession(lastMcChildHandler, lastMcGroup, lastOwnerServer);
 
             session.startAsync();
         }
@@ -198,45 +144,6 @@ public class E4mcClient {
             VoiceConnectionManager.INSTANCE.closeAll();
         } catch (Throwable ignored) {
         }
-    }
-
-    public static void cleanupClientProxies() {
-        for (CloudflaredWrapper wrapper : activeProxyProcesses.values()) {
-            try {
-                wrapper.stop();
-            } catch (Exception e) {
-                LOGGER.error(e, "failed to stop cloudflared client proxy during cleanup");
-            }
-        }
-
-        activeProxyProcesses.clear();
-        activeProxies.clear();
-    }
-
-    public static int getOrCreateClientProxy(String host) {
-        if (!cloudflaredAvailable) {
-            LOGGER.error("cannot create cloudflared client proxy for host {} because cloudflared is not available.", host);
-            throw new IllegalStateException(
-                    "cloudflared is not available; cannot create client proxy for host: " + host
-            );
-        }
-
-        ensureProxyCapacity();
-
-        return activeProxies.computeIfAbsent(host, targetHost -> {
-            try (ServerSocket s = new ServerSocket(0)) {
-                int port = s.getLocalPort();
-                CloudflaredWrapper wrapper = new CloudflaredWrapper();
-                wrapper.startClientProxy(targetHost, port);
-
-                activeProxyProcesses.put(targetHost, wrapper);
-                return port;
-            } catch (Exception e) {
-                throw new IllegalStateException(
-                        "failed to allocate port for cloudflared proxy on host: " + targetHost, e
-                );
-            }
-        });
     }
 
     public static List<CommandBase> commands() {

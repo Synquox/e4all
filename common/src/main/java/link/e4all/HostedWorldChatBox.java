@@ -12,9 +12,12 @@ public final class HostedWorldChatBox {
 
     public static Component create(String domain, int port, boolean offline, boolean uuidFixer, boolean hide) {
         String cleanDomain = domain != null ? domain : "localhost";
+        boolean isLongInvite = cleanDomain.startsWith("v1_");
         Component displayDomain = hide
                 ? Mirror.translatable("text.e4all_minecraft.chatbox.hidden")
-                : Mirror.literal(cleanDomain);
+                : (isLongInvite
+                        ? Mirror.literal("v1... (click to copy)")
+                        : Mirror.literal(cleanDomain));
         int displayPort = port > 0 ? port : 25565;
 
         Component domainComp = Mirror.style(

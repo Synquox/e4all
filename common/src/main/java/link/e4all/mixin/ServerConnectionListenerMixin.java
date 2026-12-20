@@ -53,38 +53,26 @@ public abstract class ServerConnectionListenerMixin {
             return;
         }
 
-        if (link.e4all.AndroidDetector.isAndroid() && !link.e4all.AndroidNatives.hasQuicheNative()) {
-            java.util.concurrent.CompletableFuture<Boolean> prep = link.e4all.AndroidNatives.preparation();
-            if (prep != null && !prep.isDone()) {
-                try {
-                    prep.get(20, java.util.concurrent.TimeUnit.SECONDS);
-                } catch (Throwable ignored) {}
-            }
+        java.util.concurrent.CompletableFuture<?> prep = link.e4all.natives.BundledNatives.preparation();
+        if (prep != null && !prep.isDone()) {
+            try {
+                prep.get(20, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (Throwable ignored) {}
         }
 
-        if (link.e4all.AndroidDetector.isAndroid() && !link.e4all.AndroidNatives.hasQuicheNative()) {
-            link.e4all.E4allClient.LOGGER.warn("e4all: Android detected but no Bionic QUIC native is available, relay hosting disabled. Detection: {}", link.e4all.AndroidDetector.detect().reason());
-            if (link.e4all.Agnos.isClient()) {
-                link.e4all.AndroidNatives.reportUnavailable();
+        if (!link.e4all.natives.BundledNatives.isLoaded()) {
+            if (link.e4all.AndroidDetector.isAndroid()) {
+                link.e4all.E4allClient.LOGGER.warn("e4all: Android detected but no bundled Bionic iroh native is available, direct P2P hosting disabled. Detection: {} (error: {})",
+                        link.e4all.AndroidDetector.detect().reason(),
+                        link.e4all.natives.BundledNatives.lastError());
+                if (link.e4all.Agnos.isClient()) {
+                    link.e4all.AndroidNatives.reportUnavailable();
+                }
+            } else {
+                link.e4all.E4allClient.LOGGER.warn("e4all: bundled desktop iroh native is unavailable, direct P2P hosting disabled: {}",
+                        link.e4all.natives.BundledNatives.lastError());
             }
             return;
-        }
-
-        if (!link.e4all.AndroidDetector.isAndroid() && !link.e4all.natives.DesktopNatives.usesUpstreamLoader()) {
-            java.util.concurrent.CompletableFuture<?> prep = link.e4all.natives.DesktopNatives.preparation();
-            if (prep != null && !prep.isDone()) {
-                try {
-                    prep.get(20, java.util.concurrent.TimeUnit.SECONDS);
-                } catch (Throwable ignored) {}
-            }
-            if (link.e4all.natives.DesktopNatives.requiresQuicheNative() && !link.e4all.natives.DesktopNatives.hasQuicheNative()) {
-                link.e4all.E4allClient.LOGGER.warn("e4all: Windows ARM64 QUIC native is unavailable, relay hosting disabled.");
-                if (link.e4all.Agnos.isClient()) {
-                    link.e4all.Mirror.addMessage(link.e4all.Mirror.translatable(
-                            "text.e4all_minecraft.desktop.arm64QuicUnavailable"));
-                }
-                return;
-            }
         }
 
         if (!Config.INSTANCE.hostEnabled.value()) {

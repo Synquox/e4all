@@ -403,8 +403,11 @@ public class DialtoneChannel extends AbstractChannel {
                         connectEndpoint = DialtoneAmbientSession.INSTANCE.getOrStart();
                     }
                     endpoint = connectEndpoint;
+                    String[] extraPeerAddrs = DialtoneAddress.VOICE_ALPN.equals(dialtoneAddress.alpn)
+                            ? link.e4all.voice.ClientVoiceNegotiator.consumePendingHostAddrs(dialtoneAddress.actualAddress)
+                            : link.e4all.p2p.HolePunchCoordinator.consumePendingHostAddrs(dialtoneAddress.actualAddress);
                     connectEndpoint
-                            .connect(dialtoneAddress.actualAddress, dialtoneAddress.alpn.getBytes(StandardCharsets.UTF_8))
+                            .connectWithCandidates(dialtoneAddress.actualAddress, extraPeerAddrs, dialtoneAddress.alpn.getBytes(StandardCharsets.UTF_8))
                             .thenAccept(conn -> {
                                 if (closed) {
                                     discardLateConnection(conn);

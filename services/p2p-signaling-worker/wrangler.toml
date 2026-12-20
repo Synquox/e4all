@@ -1,0 +1,19 @@
+name = "e4all-p2p-signaling-worker"
+main = "src/index.js"
+compatibility_date = "2024-12-01"
+
+[vars]
+SESSION_TTL_SECONDS = "900"
+MAX_CANDIDATES_PER_ROLE = "32"
+MAX_WS_MESSAGE_BYTES = "4096"
+MAX_SESSION_PARTICIPANTS = "16"
+RATE_LIMIT_PER_MINUTE = "60"
+ALLOWED_ORIGINS = "*"
+
+[[durable_objects.bindings]]
+name = "SIGNALING_STORE"
+class_name = "SignalingSession"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["SignalingSession"]

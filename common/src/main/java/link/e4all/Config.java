@@ -7,12 +7,6 @@ import folk.sisby.kaleido.lib.quiltconfig.api.values.TrackedValue;
 public class Config extends ReflectiveConfig {
     public static final Config INSTANCE = Config.createToml(Agnos.configDir(), "e4all", "e4all", Config.class);
 
-    @Comment("Whether to use the broker to get the best relay based on location or use a hard-coded relay.")
-    public final TrackedValue<Boolean> useBroker = this.value(true);
-    public final TrackedValue<String> brokerUrl = this.value("https://broker.e4mc.link/getBestRelay");    
-    public final TrackedValue<String> relayHost = this.value("test.e4mc.link");
-    public final TrackedValue<Integer> relayPort = this.value(25575);
-
     @Comment("Allows use of certain dedicated server commands such as /ban and /whitelist")
     public final TrackedValue<Boolean> restoreDedicatedCommands = this.value(true);
     @Comment("Whether to use whitelists on LAN worlds")
@@ -26,18 +20,32 @@ public class Config extends ReflectiveConfig {
     public final TrackedValue<Boolean> dialtoneHostEnabled = this.value(true);
     @Comment("Whether to enable Dialtone peer-to-peer connections as the player")
     public final TrackedValue<Boolean> dialtonePlayerEnabled = this.value(true);
-    @Comment("The URL to get the list of Iroh relays to use")
-    public final TrackedValue<String> dialtoneRelayMap = this.value("https://natives.e4mc.link/relaymap.json");
-    @Comment("URL of the invite code service for resolving e4all-rust short codes")
-    public final TrackedValue<String> inviteCodeServiceUrl = this.value("https://invite.e4all.link");
-    @Comment("Whether to hide direct IP addresses from the relay")
-    public final TrackedValue<Boolean> dialtoneSanitizeTicket = this.value(true);
-    @Comment("Keepalive probe interval in seconds to keep the relay session alive")
-    public final TrackedValue<Integer> keepaliveIntervalSeconds = this.value(15);
+    @Comment("Optional Mainline DHT lookup for short codes. OFF by default because enabling it publishes your host IP address.")
+    public final TrackedValue<Boolean> dhtLookupEnabled = this.value(false);
+    @Comment("Optional independent Invite Code Worker URL (e.g. https://e4all-invite.<subdomain>.workers.dev). Leave empty for offline/long-code-only mode. Never relays game data.")
+    public final TrackedValue<String> inviteCodeServiceUrl = this.value("https://e4all-invite-code-worker.e4all.workers.dev");
+    @Comment("Optional independent P2P Signaling Worker URL (e.g. https://e4all-signaling.<subdomain>.workers.dev). Leave empty to disable signaling. Never relays game data.")
+    public final TrackedValue<String> signalingServiceUrl = this.value("https://e4all-p2p-signaling-worker.e4all.workers.dev");
+    @Comment("Default TTL (in seconds) for newly created Short Invite Codes on the Invite-Code Worker (60-86400).")
+    public final TrackedValue<Integer> inviteCodeTtlSeconds = this.value(3600);
+    @Comment("HTTP timeout (in milliseconds) for optional Invite-Code and P2P-Signaling backend requests.")
+    public final TrackedValue<Integer> backendRequestTimeoutMs = this.value(5000);
+    @Comment("Maximum retry attempts for transient backend errors (5xx / network timeout). Never retries 4xx.")
+    public final TrackedValue<Integer> backendMaxRetries = this.value(2);
+    @Comment("Enable verbose debug logging for P2P candidate discovery and optional backend requests (never logs tokens/secrets).")
+    public final TrackedValue<Boolean> debugLogging = this.value(false);
+    @Comment("Comma-separated STUN server URIs for public IP/port discovery only (UDP STUN, never Cloudflare Workers, never relay).")
+    public final TrackedValue<String> stunServers = this.value("stun:stun.l.google.com:19302,stun:stun.cloudflare.com:3478");
+    @Comment("Attempt UPnP IGD UDP port mapping when hosting (requires router support).")
+    public final TrackedValue<Boolean> enableUpnp = this.value(true);
+    @Comment("Attempt NAT-PMP UDP port mapping when hosting (requires router support).")
+    public final TrackedValue<Boolean> enableNatPmp = this.value(true);
+    @Comment("Attempt PCP UDP port mapping when hosting (requires router support).")
+    public final TrackedValue<Boolean> enablePcp = this.value(true);
+    @Comment("Direct P2P connection timeout in milliseconds (no relay fallback).")
+    public final TrackedValue<Integer> directConnectTimeoutMs = this.value(15000);
     @Comment("How long (in ms) a guest login may wait for a starting world to finish its first tick before being rejected. Heavy modpacks can stall a full server tick for several seconds; waiting avoids kicking everyone who joins in that window. Set to 0 to reject immediately instead of waiting.")
     public final TrackedValue<Integer> loginReadyTimeoutMs = this.value(15000);
-    @Comment("How long (in ms) the connection to the relay may take before retrying.")
-    public final TrackedValue<Integer> relayConnectTimeoutMs = this.value(15000);
 
     @Comment("Whether to enable offline mode (disables Microsoft authentication for ALL LAN connections, including both tunneled and direct). Toggle via the 'Online Mode' button on the Open to LAN screen.")
     public final TrackedValue<Boolean> offlineMode = this.value(false);

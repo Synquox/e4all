@@ -6,7 +6,6 @@ import io.netty.util.concurrent.DefaultThreadFactory;
 import link.e4all.AndroidDetector;
 import link.e4all.AndroidNatives;
 import link.e4all.E4allClient;
-import link.e4all.QuiclimeSession;
 import link.e4all.natives.DesktopNatives;
 import link.e4all.dialtone.DialtoneAddress;
 import link.e4mc.iroh.Endpoint;
@@ -39,17 +38,9 @@ public final class VoiceEndpointStack {
         if (!AndroidDetector.isAndroid() && !DesktopNatives.isLoaded()) {
             throw new UnsupportedOperationException("e4all desktop native is unavailable; run /e4all doctor for details");
         }
-        E4allClient.LOGGER.info("e4all voice: starting voice endpoint");
-        String[] relayMap;
-        try {
-            relayMap = QuiclimeSession.getRelayMap();
-        } catch (Throwable t) {
-            E4allClient.LOGGER.warn("e4all voice: failed to fetch relay map, using default relay list", t);
-            relayMap = QuiclimeSession.getDefaultRelayMap();
-        }
+        E4allClient.LOGGER.info("e4all voice: starting direct-only voice endpoint");
         this.endpoint = new Endpoint(
-                new byte[][]{DialtoneAddress.VOICE_ALPN.getBytes(StandardCharsets.UTF_8)},
-                relayMap);
+                new byte[][]{DialtoneAddress.VOICE_ALPN.getBytes(StandardCharsets.UTF_8)});
         this.dispatcher = new Thread(() -> {
             while (endpoint != null) {
                 try {

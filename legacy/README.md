@@ -4,6 +4,7 @@ These isolated Gradle builds target Java 8 and use the upstream e4mc Retro platf
 
 | Exact Minecraft version supported | Loader artifacts |
 | --- | --- | --- |
+| 1.7.10 | Forge, Legacy Fabric, Ornithe |
 | 1.8.9 | Forge, Legacy Fabric, Ornithe |
 | 1.12.2 | Forge, Legacy Fabric, Ornithe |
 | 1.16.5| Forge, Fabric, Quilt |

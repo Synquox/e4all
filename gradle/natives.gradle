@@ -1,0 +1,125 @@
+import java.net.URI
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
+import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
+import java.time.Duration
+
+// Build-time only: downloads the pinned native release, verifies every file
+// against the checked-in SHA-256 lock, and stages the libraries as mod
+// resources. The mod itself never downloads natives at runtime.
+
+def nativeLock = rootProject.layout.projectDirectory.file("gradle/natives.lock")
+def nativeResourcesRoot = project.layout.buildDirectory.dir("generated/natives/resources")
+def nativeStagingDir = nativeResourcesRoot.map { it.dir("assets/e4all/natives") }
+def nativeCacheDir = gradle.gradleUserHomeDir.toPath().resolve("caches").resolve("e4all-natives")
+
+def nativePlatforms = [
+    "windows-x64": "dll",
+    "windows-aarch64": "dll",
+    "linux-x64": "so",
+    "linux-aarch64": "so",
+    "macos-x64": "dylib",
+    "macos-aarch64": "dylib",
+    "android-arm64-v8a": "so",
+]
+
+def sha256Hex = { Path path ->
+    def digest = MessageDigest.getInstance("SHA-256")
+    path.withInputStream { stream ->
+        byte[] buffer = new byte[65536]
+        int read
+        while ((read = stream.read(buffer)) > 0) {
+            digest.update(buffer, 0, read)
+        }
+    }
+    digest.digest().encodeHex().toString()
+}
+
+def stageNatives = tasks.register("stageNatives") {
+    group = "build"
+    description = "Stages pinned native libraries (SHA-256 verified) as mod resources."
+    inputs.file(nativeLock)
+    outputs.dir(nativeStagingDir)
+
+    doLast {
+        def lock = new Properties()
+        nativeLock.asFile.withInputStream { lock.load(it) }
+
+        def version = lock.getProperty("version")?.trim()
+        if (!version) {
+            throw new GradleException("gradle/natives.lock is missing 'version'")
+        }
+
+        def releaseTag = "natives-${version}"
+        def outRoot = nativeStagingDir.get().asFile.toPath()
+        if (Files.exists(outRoot)) {
+            outRoot.toFile().deleteDir()
+        }
+        Files.createDirectories(outRoot)
+
+        def manifestLines = ["version=${version}".toString()]
+        def client = HttpClient.newBuilder()
+                .followRedirects(HttpClient.Redirect.NORMAL)
+                .connectTimeout(Duration.ofSeconds(30))
+                .build()
+
+        nativePlatforms.each { platform, extension ->
+            def expectedHash = lock.getProperty(platform)?.trim()
+            if (!expectedHash || !(expectedHash ==~ /[0-9a-f]{64}/)) {
+                throw new GradleException("gradle/natives.lock is missing a valid SHA-256 for '${platform}'")
+            }
+
+            def filename = "e4all-native-${version}-${platform}.${extension}"
+            def url = "https://github.com/Synquox/e4all-natives/releases/download/${releaseTag}/${filename}"
+            def cached = nativeCacheDir.resolve(version).resolve(filename)
+
+            if (!(Files.isRegularFile(cached) && sha256Hex(cached) == expectedHash)) {
+                if (gradle.startParameter.offline) {
+                    throw new GradleException("Native ${filename} is not in the local cache (${cached}) and Gradle is running offline. Run once without --offline to populate the cache.")
+                }
+                Files.createDirectories(cached.parent)
+                def temp = Files.createTempFile(cached.parent, filename + ".", ".part")
+                try {
+                    def request = HttpRequest.newBuilder(URI.create(url))
+                            .timeout(Duration.ofMinutes(5))
+                            .header("User-Agent", "e4all-gradle-native-stager")
+                            .GET()
+                            .build()
+                    def response = client.send(request, HttpResponse.BodyHandlers.ofInputStream())
+                    response.body().withCloseable { body ->
+                        if (response.statusCode() != 200) {
+                            throw new GradleException("Could not download ${url}: HTTP ${response.statusCode()}")
+                        }
+                        Files.copy(body, temp, StandardCopyOption.REPLACE_EXISTING)
+                    }
+                    def actualHash = sha256Hex(temp)
+                    if (actualHash != expectedHash) {
+                        throw new GradleException("SHA-256 mismatch for ${url}: expected ${expectedHash}, got ${actualHash}")
+                    }
+                    Files.move(temp, cached, StandardCopyOption.REPLACE_EXISTING)
+                } finally {
+                    Files.deleteIfExists(temp)
+                }
+                logger.lifecycle("Fetched native ${filename}")
+            }
+
+            def platformDir = outRoot.resolve(platform)
+            Files.createDirectories(platformDir)
+            Files.copy(cached, platformDir.resolve(filename), StandardCopyOption.REPLACE_EXISTING)
+            manifestLines << "${platform}.file=${filename}".toString()
+            manifestLines << "${platform}.sha256=${expectedHash}".toString()
+        }
+
+        Files.write(outRoot.resolve("manifest.properties"), manifestLines, StandardCharsets.UTF_8)
+    }
+}
+
+sourceSets.main.resources.srcDir(nativeResourcesRoot)
+tasks.named("processResources").configure {
+    dependsOn(stageNatives)
+}

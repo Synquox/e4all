@@ -22,6 +22,7 @@ public final class VoiceControl {
     public static final byte MSG_RESULT        = 0x03;
     public static final byte MSG_READY         = 0x04;
     public static final byte MSG_RETRY_REQUEST = 0x05;
+    public static final byte MSG_PUNCH         = 0x06;
 
     public static final byte TRANSPORT_DIALTONE = 0;
     public static final byte TRANSPORT_UDP      = 1;
@@ -104,6 +105,23 @@ public final class VoiceControl {
         return new byte[]{MSG_RETRY_REQUEST};
     }
 
+    public static byte[] encodePunch(List<String> candidates, int delayMs) {
+        try {
+            ByteArrayOutputStream bos = new ByteArrayOutputStream(64);
+            DataOutputStream out = new DataOutputStream(bos);
+            out.writeByte(MSG_PUNCH);
+            out.writeInt(Math.max(0, delayMs));
+            out.writeShort(candidates != null ? candidates.size() : 0);
+            if (candidates != null) {
+                for (String c : candidates) out.writeUTF(c);
+            }
+            out.flush();
+            return bos.toByteArray();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
     public static void handleServerPayloadDirect(ServerPlayer player, byte[] data) {
         if (player == null || data == null || data.length < 1) return;
         MinecraftServer server = extractServer(player);
@@ -153,6 +171,13 @@ public final class VoiceControl {
                 case MSG_OFFER, MSG_READY -> {
                     // Loopback on integrated server: client packet received by server listener
                 }
+                case MSG_PUNCH -> {
+                    int delayMs = in.readInt();
+                    int candCount = in.readUnsignedShort();
+                    List<String> candidates = new ArrayList<>(candCount);
+                    for (int i = 0; i < candCount; i++) candidates.add(in.readUTF());
+                    HostVoiceNegotiator.INSTANCE.onPunch(player, candidates, delayMs);
+                }
                 default -> E4allClient.LOGGER.warn("e4all voice: unknown server-side control message type 0x{}",
                         Integer.toHexString(type & 0xFF));
             }
@@ -199,7 +224,7 @@ public final class VoiceControl {
                 case MSG_RETRY_REQUEST -> {
                     ClientVoiceNegotiator.INSTANCE.retry();
                 }
-                case MSG_HELLO, MSG_RESULT -> {
+                case MSG_HELLO, MSG_RESULT, MSG_PUNCH -> {
                     // Loopback on integrated server: host received own broadcast/client message
                 }
                 default -> E4allClient.LOGGER.warn("e4all voice: unknown client-side control message type 0x{}",

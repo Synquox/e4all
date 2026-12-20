@@ -12,7 +12,6 @@ import link.e4all.AndroidNatives;
 import link.e4all.Agnos;
 import link.e4all.E4allClient;
 import link.e4all.Mirror;
-import link.e4all.QuiclimeSession;
 import link.e4all.natives.DesktopNatives;
 import link.e4mc.iroh.Endpoint;
 import link.e4mc.iroh.NativeException;
@@ -77,18 +76,11 @@ public class DialtoneServerChannel extends AbstractServerChannel {
         if (config.getOption(VOICE_MODE) != null) {
             voiceMode = Boolean.TRUE.equals(config.getOption(VOICE_MODE));
         }
-        String[] relayMap;
-        try {
-            relayMap = QuiclimeSession.getRelayMap();
-        } catch (Throwable t) {
-            E4allClient.LOGGER.warn("e4all: failed to fetch relay map, using default relay list", t);
-            relayMap = QuiclimeSession.getDefaultRelayMap();
-        }
         if (voiceMode) {
-            this.endpoint = new Endpoint(new byte[][]{DialtoneAddress.VOICE_ALPN.getBytes(StandardCharsets.UTF_8)}, relayMap);
-            E4allClient.LOGGER.info("e4all voice: voice endpoint bound (ALPN: {})", DialtoneAddress.VOICE_ALPN);
+            this.endpoint = new Endpoint(new byte[][]{DialtoneAddress.VOICE_ALPN.getBytes(StandardCharsets.UTF_8)});
+            E4allClient.LOGGER.info("e4all voice: direct-only voice endpoint bound (ALPN: {})", DialtoneAddress.VOICE_ALPN);
         } else {
-            this.endpoint = new Endpoint(new byte[][]{DialtoneAddress.GAME_ALPN.getBytes(StandardCharsets.UTF_8)}, relayMap);
+            this.endpoint = new Endpoint(new byte[][]{DialtoneAddress.GAME_ALPN.getBytes(StandardCharsets.UTF_8)});
         }
         this.dispatcher = new Thread(() -> {
                 while (!closed && endpoint != null) {
@@ -203,7 +195,13 @@ public class DialtoneServerChannel extends AbstractServerChannel {
                 });
             }).exceptionally(e -> {
                 channel.eventLoop().execute(() -> channel.pipeline().fireChannelInactive());
-                eventLoop().execute(() -> pipeline().fireExceptionCaught(e));
+                if (isIncomingHandshakeRejection(e)) {
+                    E4allClient.LOGGER.debug("e4all {}: ignored rejected incoming preconn handshake: {}",
+                            voiceMode ? "voice" : "game", e == null ? "unknown" : e.getMessage());
+                } else {
+                    E4allClient.LOGGER.warn("e4all {}: incoming preconn failed: {}",
+                            voiceMode ? "voice" : "game", e == null ? "unknown" : e.toString());
+                }
                 return null;
             });
         }).exceptionally(e -> {
@@ -227,7 +225,29 @@ public class DialtoneServerChannel extends AbstractServerChannel {
         return !closed && endpoint != null;
     }
 
+    private static boolean isIncomingHandshakeRejection(Throwable cause) {
+        Throwable cur = cause;
+        while (cur != null) {
+            String msg = cur.getMessage();
+            if (msg != null) {
+                String lower = msg.toLowerCase(java.util.Locale.ROOT);
+                if (lower.contains("error 120")
+                        || lower.contains("peer doesn't support any known protocol")
+                        || lower.contains("cryptographic handshake failed")) {
+                    return true;
+                }
+            }
+            cur = cur.getCause();
+        }
+        return false;
+    }
+
     private void reportEndpointError(Throwable cause) {
+        if (isIncomingHandshakeRejection(cause)) {
+            E4allClient.LOGGER.debug("e4all {}: ignored incoming handshake rejection: {}",
+                    voiceMode ? "voice" : "game", cause == null ? "unknown" : cause.getMessage());
+            return;
+        }
         E4allClient.LOGGER.warn("e4all {}: dialtone endpoint error: {}",
                 voiceMode ? "voice" : "game", cause == null ? "unknown" : cause.toString());
         try {

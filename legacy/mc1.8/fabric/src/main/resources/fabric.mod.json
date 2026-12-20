@@ -22,11 +22,11 @@
     ]
   },
   "mixins": [
-    "e4all_legacy.mixins.json"
+    "e4all_legacy.mixins.json",
+    "e4all_legacy.fabric.mixins.json"
   ],
   "depends": {
     "fabricloader": ">=0.14.19",
-    "legacy-fabric-api": "*",
     "minecraft": [
       "1.8",
       "1.8.1",

@@ -1,6 +1,17 @@
 # Changelog
 
 
+## 3.0.0
+
+* Switched to direct-only P2P (no relays or proxies).
+* Added optional Cloudflare Workers for invite codes and signaling (`services/`).
+* Added the **e4all Join** screen in Multiplayer with Short Invite Code (`XXXX-XXXX`) and Long Connection Code (`v1_...`) inputs + paste buttons.
+* Long Connection Codes include direct IPv4/IPv6/LAN candidates and work offline without any backend.
+* Added config options for the optional backends (`inviteCodeServiceUrl`, `signalingServiceUrl`, `inviteCodeTtlSeconds`, `backendRequestTimeoutMs`, `backendMaxRetries`, `debugLogging`).
+* Added 26.4.1 support for Fabric, NeoForge, and Forge, plus Forge 26.4 support.
+* Added Italian (`it_it`) and Venetian (`vec_it`) translations (thanks @ToastedPotat).
+
+
 ## 2.6.1-beta
 
 * Added Minecraft 26.4 ("Deep Freeze") support for Fabric and NeoForge.

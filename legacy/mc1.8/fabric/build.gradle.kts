@@ -36,8 +36,6 @@ dependencies {
 
     modImplementation("net.fabricmc:fabric-loader:${loaderVersion}")
 
-    modImplementation("net.legacyfabric.legacy-fabric-api:legacy-fabric-api:${fabricVersion}")
-
     implementation(project(":common", configuration = "noRemap"))
     shadowBundle(project(":common", configuration = "noRemap"))
 }

@@ -6,7 +6,6 @@ import io.netty.util.concurrent.DefaultThreadFactory;
 import link.e4all.AndroidDetector;
 import link.e4all.AndroidNatives;
 import link.e4all.E4allClient;
-import link.e4all.QuiclimeSession;
 import link.e4all.natives.DesktopNatives;
 import link.e4mc.iroh.Endpoint;
 import link.e4mc.iroh.NativeException;
@@ -45,13 +44,12 @@ public class DialtoneAmbientSession {
             throw new UnsupportedOperationException("Dialtone is not supported on Android without a Bionic iroh native");
         }
         if (!AndroidDetector.isAndroid() && !DesktopNatives.isLoaded()) {
-            E4allClient.LOGGER.warn("e4all: Dialtone unavailable because the verified desktop native is not ready: {}", link.e4all.natives.NativeDownloader.lastError());
+            E4allClient.LOGGER.warn("e4all: Dialtone unavailable because the verified desktop native is not ready: {}", link.e4all.natives.BundledNatives.lastError());
             throw new UnsupportedOperationException("e4all desktop native is unavailable; run /e4all doctor for details");
         }
-        E4allClient.LOGGER.info("Starting DialtoneAmbientSession!");
+        E4allClient.LOGGER.info("Starting direct-only DialtoneAmbientSession!");
         Endpoint createdEndpoint = new Endpoint(
-                new byte[][]{"e4mc-dialtone".getBytes(StandardCharsets.UTF_8)},
-                QuiclimeSession.getRelayMap());
+                new byte[][]{"e4mc-dialtone".getBytes(StandardCharsets.UTF_8)});
         Thread createdDispatcher = new Thread(() -> runDispatcherLoop(createdEndpoint), "Dialtone Session Dispatcher");
         createdDispatcher.setDaemon(true);
         this.endpoint = createdEndpoint;

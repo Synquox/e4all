@@ -36,18 +36,20 @@ It is a fork of **e4mc** with fixes and extra features: **offline account suppor
 4. Configure your game mode and cheats as usual.
 5. If you or your friends use offline accounts, click the **Online Mode** button to switch to **False (Offline)**, or **False + UUID Fix** to resolve real Mojang UUIDs so premium players keep their inventories and progress (falls back to offline UUIDs if not found). You can also toggle it in-game via `/e4all uuidfixer` (`on` / `off` / `status` / `clear`).
 6. Click Start LAN World.
-7. Look at your chat for the generated public address (e.g., `abcde.e4mc.link`). Click it to copy it to your clipboard.
-8. Send the address to your friends!
+7. Copy the **Long Connection Code** (`v1_...`, works offline) or **Short Invite Code** (`XXXX-XXXX`, if configured) from chat.
+8. Send the code to your friends!
 
 #### As the Joining Friend:
-1. Open Minecraft and go to Multiplayer -> Direct Connection (or add it to your server list).
-2. Paste the host's address and click Join Server.
-3. Vanilla clients work: Guests don't even need the mod installed to join normal game sessions! (Though having e4all installed on both sides enables direct P2P connections and voice chat).
+1. Open Minecraft and go to Multiplayer -> **e4all Join**.
+2. Paste the code and click **Join Direct P2P**.
+3. Everything goes directly between host and guest over QUIC (no relays).
+
+> Self-hosting docs for the optional workers: [CLOUDFLARE_SETUP.md](CLOUDFLARE_SETUP.md) and [SELF_HOSTING_GUIDE.md](SELF_HOSTING_GUIDE.md).
 
 #### Using Simple Voice Chat (SVC):
 - Both the host and joining player need e4all and Simple Voice Chat installed.
 - Voice runs **strictly over direct player-to-player (P2P)** connections.
-- **Important note on voice:** Because voice is 100% P2P, it requires both players' internet providers / routers to support direct P2P connections. If either player is behind a restrictive firewall, strict symmetric NAT/CGNAT, or university/school network, voice chat may not be able to connect. Game traffic will still work fine through the relay.
+- **Important note on voice:** Because voice is 100% P2P, it requires both players' internet providers / routers to support direct P2P connections. If either player is behind a restrictive firewall, strict symmetric NAT/CGNAT, or university/school network, voice chat may not be able to connect.
 
 ---
 
@@ -60,8 +62,8 @@ It is a fork of **e4mc** with fixes and extra features: **offline account suppor
 | **Simple Voice Chat (SVC)** | ❌ | ✅ | Voice chat works over P2P. |
 | **Android** | ❌ | ✅ | Works on Android Java launchers like PojavLauncher. |
 | **ARM64 Desktop** | ❌ | ✅ | ARM64 (like Snapdragon) support on Windows, Linux and macOS. |
-| **Forge 1.18-26.3** | ❌ | ✅ | e4all supports Forge from 1.18.x up to 26.3; e4mc only supports Forge through 1.20.4. |
-| **Legacy Versions** | ❌ | ✅ | Java 8 builds for 1.8.9, 1.12.2 and 1.16.5. Online Mode, P2P and Simple Voice Chat all work. |
+| **Forge 1.18-26.4.1** | ❌ | ✅ | e4all supports Forge from 1.18.x up to 26.4.1; e4mc only supports Forge through 1.20.4. |
+| **Legacy Versions** | ❌ | ✅ | Java 8 builds for 1.7.10, 1.8.9, 1.12.2 and 1.16.5. Online Mode, P2P and Simple Voice Chat all work. |
 | **Krypton Compatibility** | ❌ | ✅ | Krypton works if used with e4all, this was just an incompatibility before. |
 
 ---
@@ -70,10 +72,10 @@ It is a fork of **e4mc** with fixes and extra features: **offline account suppor
 
 | Loader | Supported Minecraft Versions | Status |
 | :--- | :--- | :---: |
-| **Fabric** | 1.18.x - 26.4 | Supported |
-| **NeoForge** | 1.18.x - 26.4 | Supported (26.4 needs NeoForge 26.4.0.0-beta+) |
-| **Forge** | 1.18.x - 26.3 | Supported (Forge 26.4 not released yet) |
-| **Legacy Forge / Legacy Fabric / Ornithe** | 1.8.9 and 1.12.2 | Supported |
+| **Fabric** | 1.18.x - 26.4.1 | Supported |
+| **NeoForge** | 1.18.x - 26.4.1 | Supported (26.4 needs NeoForge 26.4.0.0-beta+, 26.4.1 needs NeoForge 26.4.1.0-beta+) |
+| **Forge** | 1.18.x - 26.4.1 | Supported (26.4 needs Forge 67.0.0+, 26.4.1 needs Forge 68.0.0+) |
+| **Legacy Forge / Legacy Fabric / Ornithe** | 1.7.10, 1.8.9 and 1.12.2 | Supported |
 | **Legacy Forge / Fabric / Quilt** | 1.16.5 | Supported |
 
 Legacy builds have the same stuff now: Online Mode toggle, P2P and Simple Voice Chat (both players need e4all and SVC installed).
@@ -114,7 +116,7 @@ cd e4all/
 
 On Windows use `gradlew.bat build`. Since e4all is a multi-loader project, you'll find the compiled jars in each loader's own build folder, for example `fabric/build/libs`, `forge/build/libs`, and `neoforge/build/libs`.
 
-### Legacy builds (1.8.9, 1.12.2, 1.16.5)
+### Legacy builds (1.7.10, 1.8.9, 1.12.2, 1.16.5)
 
 These need Java 8:
 

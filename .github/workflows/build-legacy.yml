@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        family: [mc1.8, mc1.12, mc1.16]
+        family: [mc1.7.10, mc1.8, mc1.12, mc1.16]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4

@@ -23,21 +23,6 @@ public abstract class ServerAddressMixin {
         throw new AssertionError();
     }
 
-    @ModifyVariable(method = "fromString", at = @At("HEAD"), argsOnly = true)
-    private static String modifyAddressString(String addrString) {
-        if (addrString != null && addrString.startsWith("cloudflared://")) {
-            String targetHost = addrString.substring("cloudflared://".length()).trim();
-
-            if (targetHost.isEmpty()) {
-                return addrString;
-            }
-
-            int localPort = E4mcClient.getOrCreateClientProxy(targetHost);
-            return "127.0.0.1:" + localPort;
-        }
-        return addrString;
-    }
-
     @Redirect(
             method = "fromString",
             at = @At(value = "INVOKE", target = "Lnet/minecraft/client/multiplayer/ServerAddress;getServerAddress(Ljava/lang/String;)[Ljava/lang/String;")

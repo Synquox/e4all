@@ -25,6 +25,7 @@ public final class HostVoiceNegotiator {
             new DefaultThreadFactory("e4all-voice-host", true));
     private volatile DialtoneServerChannel voiceServerChannel;
     private volatile String voiceTicket;
+    private volatile List<String> voiceCandidates = List.of();
     private final ConcurrentHashMap<String, NegotiationState> negotiations = new ConcurrentHashMap<>();
 
     private enum Phase { OFFERED, RESULT_RECEIVED }
@@ -32,6 +33,9 @@ public final class HostVoiceNegotiator {
 
     private static final long NEGOTIATION_TTL_MS = 60_000;
     private static final int MAX_TICKET_POLL_ATTEMPTS = 10;
+    private static final int VOICE_STUN_TIMEOUT_MS = 1500;
+    private static final int VOICE_PUNCH_DURATION_MS = 3500;
+    private static final int VOICE_PUNCH_INTERVAL_MS = 40;
 
     private HostVoiceNegotiator() {}
 
@@ -133,15 +137,76 @@ public final class HostVoiceNegotiator {
 
             var future = bootstrap.bind().syncUninterruptibly();
             voiceServerChannel = (DialtoneServerChannel) future.channel();
-            // direct addresses only (not sanitizeTicket which strips them)
-            voiceTicket = voiceServerChannel.getEndpoint().address();
-            E4allClient.LOGGER.info("e4all voice: voice endpoint bound, ticket length={}",
-                    voiceTicket != null ? voiceTicket.length() : 0);
+            String rawTicket = voiceServerChannel.getEndpoint().address();
+            try {
+                String sanitized = link.e4mc.iroh.Endpoint.sanitizeTicket(rawTicket);
+                voiceTicket = (sanitized != null && !sanitized.isBlank()) ? sanitized : rawTicket;
+            } catch (Throwable sanitizeErr) {
+                E4allClient.LOGGER.debug("e4all voice: sanitizeTicket fallback to direct raw ticket", sanitizeErr);
+                voiceTicket = rawTicket;
+            }
+            voiceCandidates = discoverVoiceCandidates(voiceServerChannel.getEndpoint());
+            E4allClient.LOGGER.info("e4all voice: direct-only voice endpoint bound, ticket length={}, candidates={}",
+                    voiceTicket != null ? voiceTicket.length() : 0, voiceCandidates.size());
         } catch (Throwable t) {
             E4allClient.LOGGER.error("e4all voice: failed to start voice endpoint", t);
             voiceServerChannel = null;
             voiceTicket = null;
+            voiceCandidates = List.of();
         }
+    }
+
+    private static List<String> discoverVoiceCandidates(link.e4mc.iroh.Endpoint endpoint) {
+        if (endpoint == null || !endpoint.supportsHolePunch()) {
+            return List.of();
+        }
+        String[] stunServers = link.e4all.p2p.HolePunchCoordinator.toStunServerStrings(
+                Config.INSTANCE.stunServers.value());
+        if (stunServers.length == 0) {
+            return List.of();
+        }
+        try {
+            String reflexiveRaw = endpoint.discoverReflexive(stunServers, VOICE_STUN_TIMEOUT_MS)
+                    .get(VOICE_STUN_TIMEOUT_MS + 500L, TimeUnit.MILLISECONDS);
+            link.e4all.p2p.DirectCandidate reflexive = link.e4all.p2p.HolePunchCoordinator
+                    .parseReflexiveAddr(reflexiveRaw, System.currentTimeMillis());
+            if (reflexive != null) {
+                String[] addrs = link.e4all.p2p.HolePunchCoordinator.toSocketAddrStrings(List.of(reflexive));
+                if (addrs.length > 0) {
+                    E4allClient.LOGGER.info("e4all voice: host voice STUN candidate discovered: {}", reflexive.formatCompact());
+                    return List.of(addrs);
+                }
+            }
+        } catch (Throwable t) {
+            E4allClient.LOGGER.debug("e4all voice: host voice STUN discovery skipped: {}", t.getMessage());
+        }
+        return List.of();
+    }
+
+    public void onPunch(ServerPlayer player, List<String> candidates, int delayMs) {
+        if (isLocalHostPlayer(player) || candidates == null || candidates.isEmpty()) {
+            return;
+        }
+        DialtoneServerChannel ch = voiceServerChannel;
+        if (ch == null || !ch.isActive() || ch.getEndpoint() == null || !ch.getEndpoint().supportsHolePunch()) {
+            return;
+        }
+        String[] guestAddrs = candidates.stream()
+                .filter(c -> c != null && !c.isBlank())
+                .map(String::trim)
+                .distinct()
+                .toArray(String[]::new);
+        if (guestAddrs.length == 0) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        ch.getEndpoint().punchPeers(guestAddrs, now, VOICE_PUNCH_DURATION_MS, VOICE_PUNCH_INTERVAL_MS)
+                .exceptionally(err -> {
+                    E4allClient.LOGGER.debug("e4all voice: host punchPeers failed: {}", err.getMessage());
+                    return 0;
+                });
+        E4allClient.LOGGER.info("e4all voice: host scheduled UDP hole-punch burst to {} guest voice candidate(s) (clientDelay={}ms)",
+                guestAddrs.length, Math.max(0, delayMs));
     }
 
     public void onHello(ServerPlayer player, boolean hasVoiceClient) {
@@ -207,11 +272,16 @@ public final class HostVoiceNegotiator {
     }
 
     private String refreshVoiceTicket() {
-        // Use the current address so fresh offers include available relay routes.
         DialtoneServerChannel ch = voiceServerChannel;
         if (ch != null && ch.isActive() && ch.getEndpoint() != null) {
             String addr = ch.getEndpoint().address();
             if (addr != null && !addr.isEmpty()) {
+                try {
+                    String sanitized = link.e4mc.iroh.Endpoint.sanitizeTicket(addr);
+                    if (sanitized != null && !sanitized.isBlank()) {
+                        addr = sanitized;
+                    }
+                } catch (Throwable ignored) {}
                 voiceTicket = addr;
                 return addr;
             }
@@ -240,12 +310,14 @@ public final class HostVoiceNegotiator {
         negotiations.put(player.getStringUUID(),
                 new NegotiationState(Phase.OFFERED, transport, System.currentTimeMillis()));
 
-        E4allClient.LOGGER.info("e4all voice: OFFER to {} (transport={}, ticket={})",
+        List<String> candidates = voiceCandidates != null ? voiceCandidates : List.of();
+        E4allClient.LOGGER.info("e4all voice: OFFER to {} (transport={}, ticket={}, candidates={})",
                 player.getScoreboardName(), transport,
-                ticket.isEmpty() ? "<none>" : ticket.substring(0, Math.min(20, ticket.length())) + "...");
+                ticket.isEmpty() ? "<none>" : ticket.substring(0, Math.min(20, ticket.length())) + "...",
+                candidates.size());
 
         VoiceControl.sendToPlayer(player, VoiceControl.encodeOffer(
-                transport, ticket, List.of(), failure));
+                transport, ticket, candidates, failure));
     }
 
     public void onResult(ServerPlayer player, boolean ok, byte transport,
@@ -259,7 +331,7 @@ public final class HostVoiceNegotiator {
         if (state == null) {
             if (ok && transport == VoiceControl.TRANSPORT_DIALTONE) {
                 E4allClient.LOGGER.info(
-                        "e4all voice: late RESULT(ok) from {} - accepting as relay recovery (voice stream handshake already complete)",
+                        "e4all voice: late RESULT(ok) from {} - accepting late direct P2P voice handshake",
                         player.getScoreboardName());
                 VoiceControl.sendToPlayer(player, VoiceControl.encodeReady(
                         true, transport, rttMs, null));
@@ -289,6 +361,7 @@ public final class HostVoiceNegotiator {
         DialtoneServerChannel ch = voiceServerChannel;
         voiceServerChannel = null;
         voiceTicket = null;
+        voiceCandidates = List.of();
         if (ch != null && ch.isActive()) {
             try {
                 ch.close().addListener(f -> {

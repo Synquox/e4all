@@ -151,6 +151,66 @@ public final class ScreenWidgetHelper {
         }
     }
 
+    public static Object updateOrCreateJoinButton(Screen screen, Object currentButton) {
+        try {
+            int buttonW = 76, buttonH = 20;
+            int x = screen.width - buttonW - 8;
+            int y = 8;
+
+            if (currentButton instanceof Button b && screen.children().contains(b)) {
+                b.setX(x);
+                b.setY(y);
+                b.setWidth(buttonW);
+                return b;
+            }
+
+            Button button = Button.builder(Mirror.literal("e4all Join"), b -> {
+                setScreen(new E4allJoinScreen(screen));
+            }).bounds(x, y, buttonW, buttonH).build();
+
+            addWidget(screen, button);
+            return button;
+        } catch (Throwable e) {
+            E4allClient.LOGGER.warn("Failed to add e4all Join button to Multiplayer screen", e);
+        }
+        return currentButton;
+    }
+
+    public static void setScreen(Screen screen) {
+        try {
+            net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
+            if (mc == null) {
+                return;
+            }
+            // 1.16 - 1.21.11
+            try {
+                Method m = mc.getClass().getMethod("setScreen", Screen.class);
+                m.invoke(mc, screen);
+                return;
+            } catch (NoSuchMethodException ignored) {
+            }
+            // 26.4+
+            try {
+                java.lang.reflect.Field guiField = mc.getClass().getField("gui");
+                Object gui = guiField.get(mc);
+                if (gui != null) {
+                    Method m = gui.getClass().getMethod("setScreen", Screen.class);
+                    m.invoke(gui, screen);
+                    return;
+                }
+            } catch (NoSuchFieldException | NoSuchMethodException ignored) {
+            }
+            try {
+                Method m = mc.getClass().getMethod("setScreenAndShow", Screen.class);
+                m.invoke(mc, screen);
+            } catch (NoSuchMethodException ignored) {
+                E4allClient.LOGGER.warn("e4all: could not find a compatible setScreen method on Minecraft");
+            }
+        } catch (Throwable t) {
+            E4allClient.LOGGER.warn("e4all: failed to open screen {}", screen, t);
+        }
+    }
+
     private static void addWidget(Screen screen, Button widget) {
         if (screen == null || widget == null) return;
         Method method = ADD_WIDGET_METHOD.get(screen.getClass());

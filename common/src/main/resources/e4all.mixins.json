@@ -37,6 +37,7 @@
     "ClientboundCustomPayloadPacketMixin",
     "ClientHandshakePacketListenerImplMixin",
     "IntegratedServerPauseMixin",
+    "JoinMultiplayerScreenMixin",
     "MultiplayerOptionsScreenMixin",
     "ServerAddressMixin",
     "ServerNameResolverMixin",

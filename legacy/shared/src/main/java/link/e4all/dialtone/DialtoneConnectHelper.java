@@ -1,6 +1,5 @@
 package link.e4all.dialtone;
 
-import io.netty.bootstrap.Bootstrap;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelFutureListener;
@@ -9,99 +8,43 @@ import io.netty.channel.DefaultChannelPromise;
 import io.netty.channel.EventLoop;
 import io.netty.channel.EventLoopGroup;
 import io.netty.util.concurrent.ScheduledFuture;
-import link.e4all.DialtoneConnectionExtensions;
 import org.tinylog.Logger;
 import org.tinylog.TaggedLogger;
 
+import java.io.IOException;
 import java.net.SocketAddress;
+import java.nio.channels.ClosedChannelException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class DialtoneConnectHelper {
     private static final TaggedLogger LOGGER = Logger.tag("e4all_legacy");
-    private static final long FALLBACK_TIMEOUT_MS = 15_000L;
+    private static final long DIRECT_CONNECT_TIMEOUT_MS = 15_000L;
 
     private DialtoneConnectHelper() {
     }
 
-    public static ChannelFuture withRelayFallback(
-            final ChannelFuture directFuture,
-            final SocketAddress relayAddress,
-            final Class<? extends Channel> originalChannelClass,
-            final EventLoopGroup originalGroup,
-            final ChannelHandler originalHandler,
-            final Object connectionObj,
-            final Runnable onRelayFallback) {
-        if (originalChannelClass == null || originalGroup == null || originalHandler == null) {
-            LOGGER.warn("e4all: missing Minecraft connection setup for relay fallback (channel={}, group={}, handler={})",
-                    originalChannelClass != null, originalGroup != null, originalHandler != null);
-            return directFuture;
-        }
+    public static ChannelFuture withDirectOnlyTimeout(final ChannelFuture directFuture) {
         final EventLoop eventLoop = directFuture.channel().eventLoop();
         final DefaultChannelPromise result = new DefaultChannelPromise(directFuture.channel(), eventLoop);
-        final AtomicBoolean fallbackStarted = new AtomicBoolean(false);
-
-        final Runnable startFallback = () -> {
-            if (!fallbackStarted.compareAndSet(false, true)) {
-                return;
-            }
-            LOGGER.info("e4all: Dialtone game connection failed; retrying through the e4mc relay");
-            if (onRelayFallback != null) {
-                try {
-                    onRelayFallback.run();
-                } catch (Throwable ignored) {
-                }
-            }
-            try {
-                try {
-                    if (directFuture.channel().pipeline().get("packet_handler") != null) {
-                        directFuture.channel().pipeline().remove("packet_handler");
-                    }
-                } catch (Throwable ignored) {
-                }
-                if (connectionObj instanceof DialtoneConnectionExtensions) {
-                    ((DialtoneConnectionExtensions) connectionObj).e4all$setAllowReattach(true);
-                }
-                @SuppressWarnings("unchecked")
-                Class<? extends Channel> vanillaChannelClass = (Class<? extends Channel>) originalChannelClass;
-                Bootstrap fallbackBootstrap = new Bootstrap()
-                        .group(originalGroup)
-                        .channel(vanillaChannelClass)
-                        .handler(originalHandler);
-                ChannelFuture fallback = fallbackBootstrap.connect(relayAddress);
-                fallback.addListener((ChannelFutureListener) f -> {
-                    if (connectionObj instanceof DialtoneConnectionExtensions) {
-                        ((DialtoneConnectionExtensions) connectionObj).e4all$setAllowReattach(false);
-                    }
-                    if (f.isSuccess()) {
-                        LOGGER.info("e4all: connected through the relay after Dialtone failed");
-                        result.trySuccess();
-                    } else {
-                        LOGGER.warn(f.cause(), "e4all: relay fallback also failed");
-                        result.tryFailure(f.cause());
-                    }
-                });
-            } catch (Throwable t) {
-                if (connectionObj instanceof DialtoneConnectionExtensions) {
-                    ((DialtoneConnectionExtensions) connectionObj).e4all$setAllowReattach(false);
-                }
-                LOGGER.warn(t, "e4all: could not prepare the relay fallback connect");
-                result.tryFailure(t);
-            }
-        };
+        final AtomicBoolean timedOut = new AtomicBoolean(false);
 
         final ScheduledFuture<?> timeout = eventLoop.schedule(() -> {
             if (directFuture.isDone() || result.isDone()) {
                 return;
             }
-            LOGGER.warn("e4all: direct connection did not complete within {} ms, falling back to the relay", FALLBACK_TIMEOUT_MS);
+            timedOut.set(true);
+            String msg = "Direct P2P connection timed out after " + DIRECT_CONNECT_TIMEOUT_MS
+                    + " ms (relays are disabled). If the host is on a mobile hotspot/CGNAT and you are on a different IPv4-only network, direct P2P cannot punch through without IPv6, UPnP/NAT-PMP/PCP, or UDP port forwarding.";
+            LOGGER.warn("e4all: {}", msg);
+            // fail promise before closing so ConnectScreen doesn't hit an NPE
+            result.tryFailure(new IOException(msg));
             try {
                 directFuture.cancel(false);
                 directFuture.channel().close();
             } catch (Throwable ignored) {
             }
-            startFallback.run();
-        }, FALLBACK_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+        }, DIRECT_CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS);
 
         directFuture.addListener((ChannelFutureListener) f -> {
             try {
@@ -111,17 +54,73 @@ public final class DialtoneConnectHelper {
             } catch (Throwable ignored) {
             }
             if (f.isSuccess()) {
-                LOGGER.info("e4all: Dialtone game connection established");
+                if (timedOut.get() || result.isDone()) {
+                    try {
+                        directFuture.channel().close();
+                    } catch (Throwable ignored) {
+                    }
+                    return;
+                }
+                LOGGER.info("e4all: Direct P2P game connection established (no relay)");
                 result.trySuccess();
             } else {
-                LOGGER.warn("e4all: direct connection failed ({}), falling back to the relay", String.valueOf(f.cause()));
+                if (timedOut.get() || result.isDone()) {
+                    return;
+                }
+                Throwable cause = f.cause();
+                String detail = describeConnectFailure(cause);
+                LOGGER.warn("e4all: Direct P2P connection failed (relays are disabled): {}", detail);
+                result.tryFailure(ensureNonNullMessage(cause, detail));
                 try {
                     directFuture.channel().close();
                 } catch (Throwable ignored) {
                 }
-                startFallback.run();
             }
         });
         return result;
+    }
+
+    private static String describeConnectFailure(Throwable cause) {
+        if (cause == null) {
+            return "Direct P2P connection failed (relays are disabled).";
+        }
+        String msg = cause.getMessage();
+        if (msg != null && !msg.trim().isEmpty()) {
+            return msg;
+        }
+        Throwable curr = cause.getCause();
+        while (curr != null) {
+            String nested = curr.getMessage();
+            if (nested != null && !nested.trim().isEmpty()) {
+                return nested;
+            }
+            curr = curr.getCause();
+        }
+        return cause instanceof ClosedChannelException
+                ? "Direct P2P connection closed before establishing (relays are disabled)."
+                : "Direct P2P connection failed (" + cause.getClass().getSimpleName() + "; relays are disabled).";
+    }
+
+    private static Throwable ensureNonNullMessage(Throwable cause, String fallbackDetail) {
+        if (cause != null && cause.getMessage() != null && !cause.getMessage().trim().isEmpty()) {
+            return cause;
+        }
+        IOException wrapped = new IOException(fallbackDetail);
+        if (cause != null) {
+            wrapped.initCause(cause);
+        }
+        return wrapped;
+    }
+
+    @Deprecated
+    public static ChannelFuture withRelayFallback(
+            final ChannelFuture directFuture,
+            final SocketAddress relayAddress,
+            final Class<? extends Channel> originalChannelClass,
+            final EventLoopGroup originalGroup,
+            final ChannelHandler originalHandler,
+            final Object connectionObj,
+            final Runnable onRelayFallback) {
+        return withDirectOnlyTimeout(directFuture);
     }
 }

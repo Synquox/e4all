@@ -50,6 +50,35 @@ public final class ClientVoiceNegotiator {
     private static final int MAX_AUTO_RECONNECTS = 2;
     private static final long AUTO_RECONNECT_DELAY_MS = 3_000L;
     private static final long STABLE_CONNECTION_RESET_MS = 30_000L;
+    private static final int VOICE_STUN_TIMEOUT_MS = 1500;
+    private static final int VOICE_PUNCH_DURATION_MS = 3500;
+    private static final int VOICE_PUNCH_INTERVAL_MS = 40;
+    private static final int VOICE_PUNCH_DELAY_MS = 150;
+
+    private record PendingVoicePunch(String ticket, String[] hostAddrs, long createdAtMs) {}
+    private static final AtomicReference<PendingVoicePunch> PENDING_VOICE_HOST = new AtomicReference<>();
+
+    public static void stashPendingHostAddrs(String ticket, String[] hostAddrs) {
+        if (ticket == null || ticket.isBlank() || hostAddrs == null || hostAddrs.length == 0) {
+            PENDING_VOICE_HOST.set(null);
+            return;
+        }
+        PENDING_VOICE_HOST.set(new PendingVoicePunch(ticket, hostAddrs, System.currentTimeMillis()));
+    }
+
+    public static String[] consumePendingHostAddrs(String ticket) {
+        PendingVoicePunch pending = PENDING_VOICE_HOST.getAndSet(null);
+        if (pending == null) {
+            return new String[0];
+        }
+        if (System.currentTimeMillis() - pending.createdAtMs() > 30_000L) {
+            return new String[0];
+        }
+        if (ticket != null && pending.ticket() != null && !pending.ticket().equals(ticket)) {
+            return new String[0];
+        }
+        return pending.hostAddrs();
+    }
 
     private volatile DialtoneChannel voiceChannel;
     private volatile ChannelFuture activeDialFuture;
@@ -174,7 +203,7 @@ public final class ClientVoiceNegotiator {
             negotiating = true;
             dialGeneration.incrementAndGet();
             offerAcceptedAtMs = System.currentTimeMillis();
-            dialDialtone(ticket, dialGeneration.get());
+            dialDialtone(ticket, candidates, dialGeneration.get());
         } else if (transport == VoiceControl.TRANSPORT_UDP) {
             E4allClient.LOGGER.info("e4all voice: UDP transport offered but not implemented yet");
             VoiceControl.sendToServer(VoiceControl.encodeResult(
@@ -190,8 +219,75 @@ public final class ClientVoiceNegotiator {
         }
     }
 
-    private void dialDialtone(String ticket, long gen) {
+    private void dialDialtone(String ticket, List<String> hostCandidates, long gen) {
         cancelActiveDial(false);
+        String[] hostAddrs = hostCandidates == null ? new String[0] : hostCandidates.stream()
+                .filter(c -> c != null && !c.isBlank())
+                .map(String::trim)
+                .distinct()
+                .toArray(String[]::new);
+
+        if (hostAddrs.length == 0) {
+            stashPendingHostAddrs(null, null);
+            startDialtoneBootstrap(ticket, gen);
+            return;
+        }
+
+        CompletableFuture.runAsync(() -> {
+            if (stopped || dialGeneration.get() != gen || !isSessionAlive()) {
+                return;
+            }
+            try {
+                link.e4mc.iroh.Endpoint ep = VoiceEndpointStack.INSTANCE.getOrCreate();
+                if (ep != null && ep.supportsHolePunch()) {
+                    String[] stunServers = link.e4all.p2p.HolePunchCoordinator.toStunServerStrings(
+                            link.e4all.Config.INSTANCE.stunServers.value());
+                    if (stunServers.length > 0) {
+                        try {
+                            String reflexiveRaw = ep.discoverReflexive(stunServers, VOICE_STUN_TIMEOUT_MS)
+                                    .get(VOICE_STUN_TIMEOUT_MS + 500L, TimeUnit.MILLISECONDS);
+                            link.e4all.p2p.DirectCandidate reflexive = link.e4all.p2p.HolePunchCoordinator
+                                    .parseReflexiveAddr(reflexiveRaw, System.currentTimeMillis());
+                            if (reflexive != null) {
+                                String[] guestAddrs = link.e4all.p2p.HolePunchCoordinator
+                                        .toSocketAddrStrings(List.of(reflexive));
+                                if (guestAddrs.length > 0) {
+                                    E4allClient.LOGGER.info("e4all voice: guest voice STUN candidate discovered: {}",
+                                            reflexive.formatCompact());
+                                    VoiceControl.sendToServer(VoiceControl.encodePunch(
+                                            List.of(guestAddrs), VOICE_PUNCH_DELAY_MS));
+                                }
+                            }
+                        } catch (Throwable stunErr) {
+                            E4allClient.LOGGER.debug("e4all voice: guest voice STUN discovery skipped: {}",
+                                    stunErr.getMessage());
+                        }
+                    }
+                    if (stopped || dialGeneration.get() != gen || !isSessionAlive()) {
+                        return;
+                    }
+                    long punchAtMs = System.currentTimeMillis() + VOICE_PUNCH_DELAY_MS;
+                    ep.punchPeers(hostAddrs, punchAtMs, VOICE_PUNCH_DURATION_MS, VOICE_PUNCH_INTERVAL_MS)
+                            .exceptionally(err -> {
+                                E4allClient.LOGGER.debug("e4all voice: guest punchPeers failed: {}", err.getMessage());
+                                return 0;
+                            });
+                    E4allClient.LOGGER.info(
+                            "e4all voice: guest scheduled UDP hole-punch burst to {} host voice candidate(s) (delay={}ms)",
+                            hostAddrs.length, VOICE_PUNCH_DELAY_MS);
+                }
+            } catch (Throwable t) {
+                E4allClient.LOGGER.debug("e4all voice: voice hole-punch preparation skipped: {}", t.getMessage());
+            }
+            if (stopped || dialGeneration.get() != gen || !isSessionAlive()) {
+                return;
+            }
+            stashPendingHostAddrs(ticket, hostAddrs);
+            startDialtoneBootstrap(ticket, gen);
+        }, DIAL_EXECUTOR);
+    }
+
+    private void startDialtoneBootstrap(String ticket, long gen) {
         final AtomicBoolean resultSent = new AtomicBoolean(false);
         try {
             E4allClient.LOGGER.info("e4all voice: dialing Dialtone voice endpoint");

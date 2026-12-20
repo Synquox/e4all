@@ -56,7 +56,7 @@ subprojects {
         }
     }
 
-    if (name != "common" && name != "neth" && name != "cloudflared" && name != "shared") {
+    if (name != "common" && name != "neth" && name != "shared") {
         sourceSets.main {
             output.setResourcesDir(sourceSets.main.flatMap { it.java.classesDirectory })
             resources {
@@ -177,9 +177,6 @@ publishMods {
         displayName = "e4all Legacy Fabric ${modVersion}+1.12.2"
 
         modLoaders.add("legacy-fabric")
-        requires {
-            slug = "fabric-api"
-        }
     }
 
     modrinth("modrinthOrnithe") {
@@ -196,9 +193,6 @@ publishMods {
         displayName = "e4all Legacy Ornithe ${modVersion}+1.12.2"
 
         modLoaders.add("ornithe")
-        requires {
-            slug = "legacy-fabric-api"
-        }
     }
 
     modrinth("modrinthForge") {

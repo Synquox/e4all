@@ -1,161 +1,92 @@
 package link.e4all;
 
-import com.google.gson.Gson;
+import link.e4all.natives.BundledNatives;
 
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
-import java.net.URI;
+import java.net.Inet4Address;
+import java.net.Inet6Address;
+import java.net.InetAddress;
+import java.net.NetworkInterface;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.security.MessageDigest;
-import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Enumeration;
 import java.util.HexFormat;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.TimeUnit;
-import link.e4all.natives.DesktopNatives;
-import link.e4all.natives.DesktopNativeFamily;
-import link.e4all.natives.NativeDownloader;
+import java.util.List;
 
 public class Doctor {
-    private static final Duration DOCTOR_HTTP_TIMEOUT = Duration.ofSeconds(5);
-
     private static String formatException(Throwable t) {
         var baos = new ByteArrayOutputStream();
         t.printStackTrace(new PrintStream(baos, true, StandardCharsets.UTF_8));
         return baos.toString(StandardCharsets.UTF_8);
     }
 
-    private static String resolveDnsSection(String dnsHost) {
+    private static String directNetworkSection() {
         var sb = new StringBuilder();
-        sb.append("dns test results:\n");
-        sb.append("  ").append(NetDns.describeResolver()).append("\n");
+        sb.append("direct P2P network diagnostics:\n");
+        List<String> globalIpv6 = new ArrayList<>();
+        List<String> siteIpv4 = new ArrayList<>();
+        List<String> publicIpv4 = new ArrayList<>();
         try {
-            long dnsStart = System.nanoTime();
-            var dnsAddress = NetDns.resolve(dnsHost);
-            long dnsMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - dnsStart);
-            sb.append("  resolved ").append(dnsHost).append(" to ").append(dnsAddress)
-                    .append(" in ").append(dnsMillis).append("ms\n");
+            Enumeration<NetworkInterface> ifaces = NetworkInterface.getNetworkInterfaces();
+            while (ifaces != null && ifaces.hasMoreElements()) {
+                NetworkInterface iface = ifaces.nextElement();
+                if (!iface.isUp() || iface.isLoopback() || iface.isVirtual()) {
+                    continue;
+                }
+                Enumeration<InetAddress> addrs = iface.getInetAddresses();
+                while (addrs.hasMoreElements()) {
+                    InetAddress addr = addrs.nextElement();
+                    if (addr.isLoopbackAddress() || addr.isLinkLocalAddress() || addr.isMulticastAddress()) {
+                        continue;
+                    }
+                    String entry = iface.getName() + ": " + addr.getHostAddress();
+                    if (addr instanceof Inet6Address inet6) {
+                        if (!inet6.isSiteLocalAddress() && !isUniqueLocalIpv6(inet6)) {
+                            globalIpv6.add(entry);
+                        }
+                    } else if (addr instanceof Inet4Address) {
+                        if (addr.isSiteLocalAddress() || isCgnatIpv4(addr.getAddress())) {
+                            siteIpv4.add(entry);
+                        } else {
+                            publicIpv4.add(entry);
+                        }
+                    }
+                }
+            }
         } catch (Throwable t) {
-            sb.append("  resolving ").append(dnsHost).append(" failed:\n");
-            sb.append(formatException(t)).append("\n");
+            sb.append("  failed to enumerate network interfaces:\n").append(formatException(t)).append("\n");
+            return sb.toString();
+        }
+        sb.append("  global IPv6 addresses: ").append(globalIpv6.isEmpty() ? "(none detected)" : String.join(", ", globalIpv6)).append("\n");
+        sb.append("  public IPv4 addresses: ").append(publicIpv4.isEmpty() ? "(none detected)" : String.join(", ", publicIpv4)).append("\n");
+        sb.append("  LAN/NAT IPv4 addresses: ").append(siteIpv4.isEmpty() ? "(none detected)" : String.join(", ", siteIpv4)).append("\n");
+        sb.append("  relay mode: disabled (direct encrypted QUIC only)\n");
+        if (globalIpv6.isEmpty() && publicIpv4.isEmpty()) {
+            sb.append("  reachability hint: no global IPv6 or public IPv4 address detected on local interfaces. ");
+            sb.append("Direct joins over the internet require IPv6, UPnP/NAT-PMP/PCP mapping, or manual UDP port forwarding.\n");
+        } else {
+            sb.append("  reachability hint: direct address candidate(s) found; note that a local check cannot prove external firewall/NAT reachability.\n");
         }
         return sb.toString();
     }
 
-    private static String fetchCdnTestSection() {
-        var sb = new StringBuilder();
-        sb.append("natives CDN test results:\n");
-        try {
-            var response = NetDns.httpFetch(new URI("https://natives.e4mc.link/doctor-test-target"), DOCTOR_HTTP_TIMEOUT);
-            var exceptional = false;
-            if (response.status != 200) {
-                exceptional = true;
-                sb.append("status code was not 200, it was: ").append(response.status).append("\n");
-            }
-            if (!"if you can read this, e4mc natives are available. qmqj8c13nzdr0kd10gihcila".equals(response.body)) {
-                exceptional = true;
-                sb.append("response was unexpected, got: ").append(response.body).append("\n");
-            }
-            if (!exceptional) {
-                sb.append("no issues found.\n");
-            }
-        } catch (Exception e) {
-            sb.append("exception during request:\n").append(formatException(e)).append("\n");
-        }
-        return sb.toString();
+    private static boolean isUniqueLocalIpv6(Inet6Address addr) {
+        byte[] b = addr.getAddress();
+        return b.length == 16 && (b[0] & 0xfe) == 0xfc;
     }
 
-    private static String fetchBrokerAndRelaySection() {
-        var sb = new StringBuilder();
-        sb.append("broker API test results:\n");
-        QuiclimeSession.BrokerResponse brokerResponse = null;
-        try {
-            if (Config.INSTANCE.useBroker.value()) {
-                sb.append("using broker ").append(Config.INSTANCE.brokerUrl.value()).append("\n");
-                var response = NetDns.httpFetch(new URI(Config.INSTANCE.brokerUrl.value()), DOCTOR_HTTP_TIMEOUT);
-                var exceptional = false;
-                if (response.status != 200) {
-                    exceptional = true;
-                    sb.append("status code was not 200, it was: ").append(response.status).append("\n");
-                }
-                brokerResponse = new Gson().fromJson(response.body, QuiclimeSession.BrokerResponse.class);
-                if (!exceptional) {
-                    sb.append("no issues found.\n");
-                }
-            } else {
-                sb.append("not using broker.\n");
-                var resp = new QuiclimeSession.BrokerResponse();
-                resp.id = "custom";
-                resp.host = Config.INSTANCE.relayHost.value();
-                resp.port = Config.INSTANCE.relayPort.value();
-                brokerResponse = resp;
-            }
-        } catch (Exception e) {
-            sb.append("exception during request:\n").append(formatException(e)).append("\n");
-        }
-        sb.append("broker response:\n");
-        if (brokerResponse == null) {
-            sb.append("none successfully received.\n");
-        } else {
-            sb.append(String.format("relay id is %s, host is %s, port is %d.\n",
-                    brokerResponse.id, brokerResponse.host, brokerResponse.port));
-        }
-        sb.append("relay HTTP test results:\n");
-        if (brokerResponse == null) {
-            sb.append("no broker response.\n");
-        } else if (brokerResponse.host == null || !brokerResponse.host.endsWith(".e4mc.link")) {
-            sb.append("host is not standard. not attempting ping.\n");
-        } else {
-            try {
-                var response = NetDns.httpFetch(
-                        new URI(String.format("https://%s/ping", brokerResponse.host)), DOCTOR_HTTP_TIMEOUT);
-                var exceptional = false;
-                if (response.status != 200) {
-                    exceptional = true;
-                    sb.append("status code was not 200, it was: ").append(response.status).append("\n");
-                }
-                if (!"OK".equals(response.body)) {
-                    exceptional = true;
-                    sb.append("response was unexpected, got: ").append(response.body).append("\n");
-                }
-                if (!exceptional) {
-                    sb.append("no issues found.\n");
-                }
-            } catch (Exception e) {
-                sb.append("exception during request:\n").append(formatException(e)).append("\n");
-            }
-        }
-        return sb.toString();
+    private static boolean isCgnatIpv4(byte[] b) {
+        if (b.length != 4) return false;
+        int first = b[0] & 0xff;
+        int second = b[1] & 0xff;
+        return first == 100 && second >= 64 && second <= 127;
     }
 
     public static String doctor() {
         var androidResult = AndroidDetector.detect();
-        String dnsHost = "broker.e4mc.link";
-        try {
-            var brokerHost = new URI(Config.INSTANCE.brokerUrl.value()).getHost();
-            if (brokerHost != null && !brokerHost.isEmpty()) {
-                dnsHost = brokerHost;
-            }
-        } catch (Exception ignored) {}
-
-        // Run independent network probes concurrently so unreachable hosts don't stack timeouts
-        var probeExec = NativeDownloader.probeExecutor();
-        CompletableFuture<String> nativeHostFuture = CompletableFuture.supplyAsync(() -> {
-            if (androidResult.isAndroid()) {
-                return AndroidNatives.hostStatus();
-            }
-            if (DesktopNatives.usesUpstreamLoader()) {
-                return NativeDownloader.probeHost("https://natives.e4mc.link/");
-            }
-            return NativeDownloader.probeHosts(DesktopNativeFamily.INSTANCE, DesktopNatives.platform());
-        }, probeExec);
-        final String resolvedDnsHost = dnsHost;
-        CompletableFuture<String> dnsFuture = CompletableFuture.supplyAsync(
-                () -> resolveDnsSection(resolvedDnsHost), probeExec);
-        CompletableFuture<String> cdnFuture = CompletableFuture.supplyAsync(
-                Doctor::fetchCdnTestSection, probeExec);
-        CompletableFuture<String> brokerRelayFuture = CompletableFuture.supplyAsync(
-                Doctor::fetchBrokerAndRelaySection, probeExec);
 
         var result = new StringBuilder();
         result.append("mod sha512sum: ");
@@ -174,97 +105,49 @@ public class Doctor {
         result.append("  os.arch: ").append(System.getProperty("os.arch", "unknown")).append("\n");
         result.append("  java.vm.name: ").append(System.getProperty("java.vm.name", "unknown")).append("\n");
         result.append("  java.runtime.name: ").append(System.getProperty("java.runtime.name", "unknown")).append("\n");
-        if (!androidResult.isAndroid()) {
-            result.append("desktop native diagnostics:\n");
-            result.append("  detected os/arch/platform: ").append(DesktopNatives.platform()).append("\n");
-            result.append("  cache path: ").append(DesktopNatives.cachePath()).append("\n");
-            if (DesktopNatives.usesUpstreamLoader()) {
-                result.append("  native source: iroh-java loader (natives.e4mc.link)\n");
-                result.append("  manifest/download hosts: ").append(awaitProbe(nativeHostFuture)).append("\n");
-                result.append("  hash result: pinned and checked by iroh-java when its native loads\n");
-            } else {
-                result.append("  native source: e4all GitHub Releases\n");
-                result.append("  manifest/download hosts: ").append(awaitProbe(nativeHostFuture)).append("\n");
-                result.append("  hash result: ").append(NativeDownloader.cacheHashStatus(DesktopNativeFamily.INSTANCE, DesktopNatives.platform())).append("; last load: ").append(NativeDownloader.lastHashResult()).append("\n");
-            }
-            result.append("  last load/download error: ").append(NativeDownloader.lastError()).append("\n");
-            result.append("  desktop dialtone (iroh) native available: ").append(DesktopNatives.isLoaded()).append("\n");
-            if (DesktopNatives.requiresQuicheNative()) {
-                result.append("  desktop windows-aarch64 quiche native ready: ").append(DesktopNatives.hasQuicheNative()).append("\n");
-            }
-            try {
-                result.append("  netty quic available: ").append(io.netty.incubator.codec.quic.Quic.isAvailable()).append("\n");
-                if (!io.netty.incubator.codec.quic.Quic.isAvailable() && io.netty.incubator.codec.quic.Quic.unavailabilityCause() != null) {
-                    result.append("  netty quic error: ").append(io.netty.incubator.codec.quic.Quic.unavailabilityCause().toString()).append("\n");
-                }
-            } catch (Throwable t) {
-                result.append("  netty quic check error: ").append(t.getMessage()).append("\n");
-            }
-        }
         result.append("  user.home: ").append(System.getProperty("user.home", "unknown")).append("\n");
         result.append("  android detected: ").append(androidResult.isAndroid()).append("\n");
         result.append("  android detection reason: ").append(androidResult.reason()).append("\n");
+
+        result.append("bundled native diagnostics:\n");
+        result.append("  detected platform: ").append(BundledNatives.platform()).append("\n");
         if (androidResult.isAndroid()) {
-            result.append("  detected Android ABI/platform: ").append(AndroidPlatform.abi())
-                  .append(" / ").append(AndroidNatives.platform().key()).append("\n");
-            result.append("  Android native cache path: ").append(AndroidNatives.cachePath()).append("\n");
-            result.append("  Android native load path: ").append(AndroidNatives.loadPath()).append("\n");
-            result.append("  Android native hosts: ").append(awaitProbe(nativeHostFuture)).append("\n");
-            result.append("  Android native hashes: ").append(AndroidNatives.hashStatus()).append("\n");
-            result.append("  Android native load/download error: ").append(AndroidNatives.lastError())
-                  .append("; ").append(NativeDownloader.lastError()).append("\n");
-            result.append("  android quiche native available: ")
-                  .append(AndroidNatives.hasQuicheNative()).append("\n");
-            result.append("  android dialtone (iroh) native available: ")
-                  .append(AndroidNatives.hasIrohNative()).append("\n");
+            result.append("  detected Android ABI: ").append(AndroidPlatform.abi()).append("\n");
         }
-        String nativePath = System.getProperty("link.e4mc.native_path");
+        result.append("  native source: ").append(BundledNatives.sourceDescription()).append("\n");
+        result.append("  manifest version: ").append(BundledNatives.manifestVersion()).append("\n");
+        result.append("  cache path: ").append(BundledNatives.cachePath()).append("\n");
+        result.append("  loaded path: ").append(BundledNatives.loadedPath()).append("\n");
+        result.append("  hash status: ").append(BundledNatives.hashStatus()).append("\n");
+        result.append("  last error: ").append(BundledNatives.lastError()).append("\n");
+        result.append("  iroh native loaded: ").append(BundledNatives.isLoaded()).append("\n");
+
+        String nativePath = System.getProperty("link.e4all.native_path");
         if (nativePath != null) {
-            result.append("  link.e4mc.native_path: ").append(nativePath).append("\n");
-        }
-        String nativeUrl = System.getProperty("link.e4mc.native_url");
-        if (nativeUrl != null) {
-            result.append("  link.e4mc.native_url: ").append(nativeUrl).append("\n");
+            result.append("  link.e4all.native_path: ").append(nativePath).append("\n");
         }
         String dialtoneNativePath = System.getProperty("link.e4mc.dialtone.native_path");
         if (dialtoneNativePath != null) {
             result.append("  link.e4mc.dialtone.native_path: ").append(dialtoneNativePath).append("\n");
         }
-        String dialtoneNativeUrl = System.getProperty("link.e4mc.dialtone.native_url");
-        if (dialtoneNativeUrl != null) {
-            result.append("  link.e4mc.dialtone.native_url: ").append(dialtoneNativeUrl).append("\n");
-        }
-        result.append(awaitProbe(dnsFuture));
-        result.append("QuiclimeSession state: ");
+
+        result.append(directNetworkSection());
+
+        result.append("session state: ");
         var session = SessionManager.current();
         if (session != null) {
-            result.append(session.state);
-            result.append("\n");
-            result.append("assigned domain: ");
-            result.append(session.assignedDomain != null ? session.assignedDomain : "(none)");
-            result.append("\n");
+            result.append(session.state).append("\n");
+            result.append("share code / address: ");
+            result.append(session.assignedDomain != null ? session.assignedDomain : "(none)").append("\n");
         } else {
             result.append("no session.\n");
         }
-        result.append("QuiclimeSession recorded exception:\n");
+        result.append("session recorded exception:\n");
         if (session != null && session.failureCause != null) {
-            result.append(formatException(session.failureCause));
-            result.append("\n");
+            result.append(formatException(session.failureCause)).append("\n");
         } else {
             result.append("none recorded.\n");
         }
-        result.append(awaitProbe(cdnFuture));
-        result.append(awaitProbe(brokerRelayFuture));
         return result.toString();
     }
-
-    private static String awaitProbe(CompletableFuture<String> future) {
-        try {
-            return future.get(15, TimeUnit.SECONDS);
-        } catch (Exception e) {
-            return "probe timed out or failed: " + e + "\n";
-        }
-    }
 }
-
-

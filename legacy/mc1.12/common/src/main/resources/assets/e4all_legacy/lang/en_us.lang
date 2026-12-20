@@ -4,7 +4,6 @@ text.e4mc_minecraft.closeServer=Local game no longer publicly hosted
 text.e4mc_minecraft.serverAlreadyClosed=Local game not publicly hosted
 text.e4mc_minecraft.clickToStop= (Click here to stop)
 text.e4all_minecraft.error=An error occurred in e4all
-text.e4mc_minecraft.cloudflaredWarning=Note: Connecting players must have this mod installed to join cloudflared:// addresses!
 
 text.e4all_minecraft.voice.connected=§a[e4all voice]§r Voice connected via %s (%dms ping)
 text.e4all_minecraft.voice.negotiating=§e[e4all voice]§r Connecting voice chat...

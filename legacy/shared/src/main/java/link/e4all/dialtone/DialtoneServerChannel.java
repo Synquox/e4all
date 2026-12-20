@@ -216,7 +216,13 @@ public class DialtoneServerChannel extends AbstractServerChannel {
                 });
             }).exceptionally(e -> {
                 channel.eventLoop().execute(() -> channel.pipeline().fireChannelInactive());
-                eventLoop().execute(() -> pipeline().fireExceptionCaught(e));
+                if (isIncomingHandshakeRejection(e)) {
+                    LOGGER.debug("e4all {}: ignored rejected incoming preconn handshake: {}",
+                            voiceMode ? "voice" : "game", e == null ? "unknown" : e.getMessage());
+                } else {
+                    LOGGER.warn("e4all {}: incoming preconn failed: {}",
+                            voiceMode ? "voice" : "game", e == null ? "unknown" : e.toString());
+                }
                 return null;
             });
         }).exceptionally(e -> {
@@ -225,6 +231,23 @@ public class DialtoneServerChannel extends AbstractServerChannel {
             }
             return null;
         });
+    }
+
+    private static boolean isIncomingHandshakeRejection(Throwable cause) {
+        Throwable cur = cause;
+        while (cur != null) {
+            String msg = cur.getMessage();
+            if (msg != null) {
+                String lower = msg.toLowerCase(java.util.Locale.ROOT);
+                if (lower.contains("error 120")
+                        || lower.contains("peer doesn't support any known protocol")
+                        || lower.contains("cryptographic handshake failed")) {
+                    return true;
+                }
+            }
+            cur = cur.getCause();
+        }
+        return false;
     }
 
     @Override

@@ -1,0 +1,20 @@
+[
+  {
+    "modid": "${mod_id}",
+    "name": "e4all Legacy",
+    "description": "Open a LAN server to anyone, anywhere, anytime.",
+    "version": "${version}",
+    "mcversion": "1.7.10",
+	"url": "https://modrinth.com/mod/e4all",
+	"updateUrl": "",
+	"authorList": [
+	  "JustPixel",
+	  "skyevg",
+	  "xhyrom"
+	],
+	"credits": "skyevg (original e4mc infrastructure), xhyrom (original e4mc retro backport)",
+	"logoFile": "assets/${mod_id}/icon.png",
+	"screenshots": [],
+	"dependencies": []
+  }
+]

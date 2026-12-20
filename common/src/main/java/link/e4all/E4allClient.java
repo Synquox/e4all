@@ -361,9 +361,7 @@ public class E4allClient {
         String authDesc = !offline ? "Online Mode (Microsoft)" : (uuidFix ? "Offline Mode (UUID Fix)" : "Offline Mode");
         sb.append("  auth: ").append(authDesc)
                 .append(" | whitelist: ").append(isWhitelistEnabled(server) ? "ON" : "OFF").append('\n');
-        boolean nativeOk = AndroidDetector.isAndroid()
-                ? AndroidNatives.hasQuicheNative()
-                : DesktopNatives.isLoaded();
+        boolean nativeOk = link.e4all.natives.BundledNatives.isLoaded();
         sb.append("  natives: ").append(nativeOk ? "ready" : "unavailable")
                 .append(" | active voice P2P streams: ").append(VoiceConnectionManager.INSTANCE.activeStreamCount());
 

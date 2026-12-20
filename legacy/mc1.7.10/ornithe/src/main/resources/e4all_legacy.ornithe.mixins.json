@@ -1,0 +1,13 @@
+{
+  "required": true,
+  "minVersion": "0.7",
+  "package": "link.e4mc.mixin.ornithe",
+  "compatibilityLevel": "JAVA_8",
+  "refmap": "e4all_legacy.refmap.json",
+  "mixins": [
+    "ServerCommandManagerMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}
