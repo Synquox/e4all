@@ -16,6 +16,7 @@ import net.minecraft.client.multiplayer.ServerData;
 import net.minecraft.client.multiplayer.resolver.ServerAddress;
 import net.minecraft.network.chat.Component;
 
+import java.lang.reflect.Method;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -261,36 +262,61 @@ public class E4allJoinScreen extends Screen {
     }
 
     private static ServerData createServerData(String name, String host) throws Exception {
-        try {
-            Class<?> typeClass = Class.forName("net.minecraft.client.multiplayer.ServerData$Type");
+        Class<?> typeClass = findClass("net.minecraft.client.multiplayer.ServerData$Type", "net.minecraft.class_642$class_8678");
+        if (typeClass != null) {
             @SuppressWarnings({"unchecked", "rawtypes"})
             Object otherType = Enum.valueOf((Class<Enum>) typeClass, "OTHER");
             return ServerData.class.getConstructor(String.class, String.class, typeClass)
                     .newInstance(name, host, otherType);
-        } catch (ClassNotFoundException | NoSuchMethodException ignored) {
-            return ServerData.class.getConstructor(String.class, String.class, boolean.class)
-                    .newInstance(name, host, false);
         }
+        return ServerData.class.getConstructor(String.class, String.class, boolean.class)
+                .newInstance(name, host, false);
+    }
+
+    // Fabric runs on intermediary names and Loom doesn't remap reflection strings,
+    // so each lookup lists the Mojang name and the intermediary one
+    private static Class<?> findClass(String... names) {
+        for (String name : names) {
+            try {
+                return Class.forName(name);
+            } catch (ClassNotFoundException ignored) {
+            }
+        }
+        return null;
+    }
+
+    private static Method findStartConnecting(Class<?>... params) {
+        for (String name : new String[]{"startConnecting", "method_36877"}) {
+            try {
+                return ConnectScreen.class.getMethod(name, params);
+            } catch (NoSuchMethodException ignored) {
+            }
+        }
+        return null;
     }
 
     private static void invokeStartConnecting(Screen parent, Minecraft mc, ServerAddress address, ServerData data) throws Exception {
-        // 26.4+
-        try {
-            Class<?> transferStateCls = Class.forName("net.minecraft.client.multiplayer.TransferState");
-            ConnectScreen.class.getMethod("startConnecting", Screen.class, Minecraft.class, ServerAddress.class, ServerData.class, boolean.class, transferStateCls)
-                    .invoke(null, parent, mc, address, data, false, null);
-            return;
-        } catch (ClassNotFoundException | NoSuchMethodException ignored) {
+        // 1.20.5+ (TransferState argument)
+        Class<?> transferStateCls = findClass("net.minecraft.client.multiplayer.TransferState", "net.minecraft.class_9112");
+        if (transferStateCls != null) {
+            Method m = findStartConnecting(Screen.class, Minecraft.class, ServerAddress.class, ServerData.class, boolean.class, transferStateCls);
+            if (m != null) {
+                m.invoke(null, parent, mc, address, data, false, null);
+                return;
+            }
         }
-        // 1.20.x - 1.21.x
+        // 1.20 - 1.20.4
         try {
             ConnectScreen.startConnecting(parent, mc, address, data, false);
             return;
         } catch (NoSuchMethodError ignored) {
         }
         // older MC
-        ConnectScreen.class.getMethod("startConnecting", Screen.class, Minecraft.class, ServerAddress.class, ServerData.class)
-                .invoke(null, parent, mc, address, data);
+        Method m = findStartConnecting(Screen.class, Minecraft.class, ServerAddress.class, ServerData.class);
+        if (m == null) {
+            throw new NoSuchMethodException("ConnectScreen.startConnecting");
+        }
+        m.invoke(null, parent, mc, address, data);
     }
 
     private void setBusy(boolean busy) {

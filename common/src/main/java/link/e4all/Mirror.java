@@ -63,6 +63,45 @@ public final class Mirror {
 
     private Mirror() {}
 
+    // Fabric runs on intermediary names and Loom doesn't remap reflection strings,
+    // so lookups list the Mojang name and the intermediary one
+    private static Class<?> findClass(String... names) {
+        for (String name : names) {
+            try {
+                return Class.forName(name);
+            } catch (ClassNotFoundException ignored) {
+            }
+        }
+        return null;
+    }
+
+    private static Method findMethod(Class<?> owner, Class<?>[] params, String... names) {
+        for (String name : names) {
+            try {
+                return owner.getMethod(name, params);
+            } catch (NoSuchMethodException ignored) {
+            }
+        }
+        return null;
+    }
+
+    private static Field findField(Class<?> owner, String... names) throws NoSuchFieldException {
+        for (String name : names) {
+            try {
+                return owner.getField(name);
+            } catch (NoSuchFieldException ignored) {
+            }
+        }
+        throw new NoSuchFieldException(String.join("/", names) + " on " + owner.getName());
+    }
+
+    private static boolean matchesSimpleName(Class<?> cls, String... names) {
+        for (String name : names) {
+            if (cls.getSimpleName().equalsIgnoreCase(name)) return true;
+        }
+        return false;
+    }
+
 
     public static Component literal(String text) {
         if (text == null) text = "";
@@ -70,7 +109,7 @@ public final class Mirror {
             return Component.literal(text);
         } catch (NoSuchMethodError | Exception e) {
             try {
-                Class<?> tc = Class.forName("net.minecraft.network.chat.TextComponent");
+                Class<?> tc = findClass("net.minecraft.network.chat.TextComponent", "net.minecraft.class_2585");
                 return (Component) tc.getConstructor(String.class).newInstance(text);
             } catch (Throwable t) {
                 return Component.nullToEmpty(text);
@@ -84,7 +123,7 @@ public final class Mirror {
             return Component.translatable(text, args);
         } catch (NoSuchMethodError | Exception e) {
             try {
-                Class<?> tc = Class.forName("net.minecraft.network.chat.TranslatableComponent");
+                Class<?> tc = findClass("net.minecraft.network.chat.TranslatableComponent", "net.minecraft.class_2588");
                 return (Component) tc.getConstructor(String.class, Object[].class).newInstance(text, args);
             } catch (Throwable t) {
                 return literal(text);
@@ -113,7 +152,7 @@ public final class Mirror {
         try {
             return new ClickEvent(ClickEvent.Action.RUN_COMMAND, command);
         } catch (Throwable t) {
-            return createModernClickEvent("RunCommand", command);
+            return createModernClickEvent(command, "RunCommand", "class_10609");
         }
     }
 
@@ -122,7 +161,7 @@ public final class Mirror {
         try {
             return new ClickEvent(ClickEvent.Action.COPY_TO_CLIPBOARD, text);
         } catch (Throwable t) {
-            return createModernClickEvent("CopyToClipboard", text);
+            return createModernClickEvent(text, "CopyToClipboard", "class_10606");
         }
     }
 
@@ -131,14 +170,15 @@ public final class Mirror {
         try {
             return new ClickEvent(ClickEvent.Action.OPEN_URL, url);
         } catch (Throwable t) {
-            return createModernClickEvent("OpenUrl", url);
+            return createModernClickEvent(url, "OpenUrl", "class_10608");
         }
     }
 
-    private static ClickEvent createModernClickEvent(String name, String value) {
+    // simpleNames holds the Mojang name and the Fabric intermediary name of the nested class
+    private static ClickEvent createModernClickEvent(String value, String... simpleNames) {
         try {
             for (Class<?> nested : ClickEvent.class.getDeclaredClasses()) {
-                if (nested.getSimpleName().equalsIgnoreCase(name)) {
+                if (matchesSimpleName(nested, simpleNames)) {
                     try {
                         return (ClickEvent) nested.getConstructor(String.class).newInstance(value);
                     } catch (NoSuchMethodException ignored) {}
@@ -158,7 +198,7 @@ public final class Mirror {
         } catch (Throwable t) {
             try {
                 for (Class<?> nested : HoverEvent.class.getDeclaredClasses()) {
-                    if (nested.getSimpleName().equalsIgnoreCase("ShowText")) {
+                    if (matchesSimpleName(nested, "ShowText", "class_10613")) {
                         return (HoverEvent) nested.getConstructor(Component.class).newInstance(text);
                     }
                 }
@@ -495,9 +535,11 @@ public final class Mirror {
             return;
         } catch (NoSuchMethodError | Exception ignored) {}
         try {
-            Method m = source.getClass().getMethod("sendSuccess", Component.class, boolean.class);
-            m.invoke(source, message, false);
-            return;
+            Method m = findMethod(source.getClass(), new Class<?>[]{Component.class, boolean.class}, "sendSuccess", "method_9226");
+            if (m != null) {
+                m.invoke(source, message, false);
+                return;
+            }
         } catch (Throwable ignored) {}
         try {
             source.sendSystemMessage(message);
@@ -523,16 +565,17 @@ public final class Mirror {
                 return (boolean) m.invoke(source, level);
             } catch (Throwable ignored) {}
             try {
-                Object perms = source.getClass().getMethod("permissions").invoke(source);
+                Method permsMethod = findMethod(source.getClass(), new Class<?>[0], "permissions", "method_75037");
+                Object perms = permsMethod != null ? permsMethod.invoke(source) : null;
                 if (perms != null) {
-                    Class<?> levelSetCls = Class.forName("net.minecraft.server.permissions.LevelBasedPermissionSet");
-                    if (levelSetCls.isInstance(perms)) {
-                        Object permLevel = levelSetCls.getMethod("level").invoke(perms);
-                        int id = (int) permLevel.getClass().getMethod("id").invoke(permLevel);
+                    Class<?> levelSetCls = findClass("net.minecraft.server.permissions.LevelBasedPermissionSet", "net.minecraft.class_12086");
+                    if (levelSetCls != null && levelSetCls.isInstance(perms)) {
+                        Object permLevel = findMethod(levelSetCls, new Class<?>[0], "level", "method_75009").invoke(perms);
+                        int id = (int) findMethod(permLevel.getClass(), new Class<?>[0], "id", "method_75026").invoke(permLevel);
                         return id >= level;
                     }
-                    Class<?> permSetCls = Class.forName("net.minecraft.server.permissions.PermissionSet");
-                    Object allPerms = permSetCls.getField("ALL_PERMISSIONS").get(null);
+                    Class<?> permSetCls = findClass("net.minecraft.server.permissions.PermissionSet", "net.minecraft.class_12096");
+                    Object allPerms = findField(permSetCls, "ALL_PERMISSIONS", "field_63208").get(null);
                     if (perms == allPerms) {
                         return true;
                     }
@@ -600,8 +643,8 @@ public final class Mirror {
 
     private static Object getSingleplayerProfile(MinecraftServer server) {
         try {
-            Method m = server.getClass().getMethod("getSingleplayerProfile");
-            if (m.getParameterCount() == 0) return m.invoke(server);
+            Method m = findMethod(server.getClass(), new Class<?>[0], "getSingleplayerProfile", "method_43824");
+            if (m != null) return m.invoke(server);
         } catch (Throwable ignored) {}
         return null;
     }
@@ -631,15 +674,15 @@ public final class Mirror {
         // MinecraftServer.isSingleplayerOwner(GameProfile) on older versions, (NameAndId) on 26.3+.
         try {
             for (Method m : server.getClass().getMethods()) {
-                if (!m.getName().equals("isSingleplayerOwner") || m.getParameterCount() != 1) continue;
+                if (!(m.getName().equals("isSingleplayerOwner") || m.getName().equals("method_19466")) || m.getParameterCount() != 1) continue;
                 if (!m.getParameterTypes()[0].isInstance(profile)) continue;
                 if (Boolean.TRUE.equals(m.invoke(server, profile))) return true;
             }
         } catch (Throwable ignored) {}
 
         try {
-            Method m = server.getClass().getMethod("getSingleplayerName");
-            Object res = m.invoke(server);
+            Method m = findMethod(server.getClass(), new Class<?>[0], "getSingleplayerName", "method_3811");
+            Object res = m != null ? m.invoke(server) : null;
             if (res instanceof String s && !s.isEmpty() && targetName != null && targetName.equalsIgnoreCase(s)) return true;
         } catch (Throwable ignored) {}
         return false;
@@ -744,7 +787,7 @@ public final class Mirror {
             } catch (NoSuchMethodError ignored) {}
         }
         if (profile instanceof ServerPlayer sp) return sp.getScoreboardName();
-        for (String methodName : new String[]{"getName", "name", "getScoreboardName"}) {
+        for (String methodName : new String[]{"getName", "name", "getScoreboardName", "method_5820"}) {
             try {
                 Method m = profile.getClass().getMethod(methodName);
                 if (m.getParameterCount() != 0 || m.getReturnType() != String.class) continue;
@@ -939,8 +982,8 @@ public final class Mirror {
             if (ownerName != null && username.equalsIgnoreCase(ownerName)) return true;
         } catch (Throwable ignored) {}
         try {
-            Method m = server.getClass().getMethod("getSingleplayerName");
-            Object res = m.invoke(server);
+            Method m = findMethod(server.getClass(), new Class<?>[0], "getSingleplayerName", "method_3811");
+            Object res = m != null ? m.invoke(server) : null;
             if (res instanceof String s && !s.isEmpty() && username.equalsIgnoreCase(s)) return true;
         } catch (Throwable ignored) {}
         return false;

@@ -473,12 +473,16 @@ public abstract class ConnectionMixin implements DialtoneConnectionExtensions {
         if (details != null) {
             try {
                 String text = null;
-                try {
-                    Object reasonObj = details.getClass().getMethod("reason").invoke(details);
-                    if (reasonObj instanceof Component reasonComponent) {
-                        text = link.e4all.Mirror.getString(reasonComponent);
-                    }
-                } catch (Throwable ignored) {}
+                // comp_2853 is the Fabric intermediary name of DisconnectionDetails.reason()
+                for (String accessor : new String[]{"reason", "comp_2853"}) {
+                    try {
+                        Object reasonObj = details.getClass().getMethod(accessor).invoke(details);
+                        if (reasonObj instanceof Component reasonComponent) {
+                            text = link.e4all.Mirror.getString(reasonComponent);
+                        }
+                        break;
+                    } catch (Throwable ignored) {}
+                }
                 if (text == null || text.isEmpty()) {
                     text = details.toString();
                 }

@@ -20,6 +20,11 @@ public final class ScreenWidgetHelper {
             "m_96587_"
     };
 
+    private static final String[] SET_SCREEN_NAMES = {
+            "setScreen",
+            "method_1507"
+    };
+
     public static Component getOnlineModeButtonText() {
         boolean offlineMode = Config.INSTANCE.offlineMode.value();
         boolean uuidFixer = Config.INSTANCE.uuidFixer.value();
@@ -123,12 +128,20 @@ public final class ScreenWidgetHelper {
         static {
             Method create = null;
             Method set = null;
-            try {
-                Class<?> tooltipCls = Class.forName("net.minecraft.client.gui.components.Tooltip");
-                create = tooltipCls.getMethod("create", Component.class);
-                set = Button.class.getMethod("setTooltip", tooltipCls);
-            } catch (Throwable ignored) {
-                // Tooltip was introduced in MC 1.19.3; older versions safely skip it
+            // Tooltip was introduced in MC 1.19.3; older versions safely skip it.
+            // Second name in each pair is the Fabric intermediary one
+            String[][] names = {
+                    {"net.minecraft.client.gui.components.Tooltip", "create", "setTooltip"},
+                    {"net.minecraft.class_7919", "method_47407", "method_47400"}
+            };
+            for (String[] n : names) {
+                try {
+                    Class<?> tooltipCls = Class.forName(n[0]);
+                    create = tooltipCls.getMethod(n[1], Component.class);
+                    set = Button.class.getMethod(n[2], tooltipCls);
+                    break;
+                } catch (ClassNotFoundException | NoSuchMethodException ignored) {
+                }
             }
             CREATE_METHOD = create;
             SET_TOOLTIP_METHOD = set;
@@ -182,12 +195,15 @@ public final class ScreenWidgetHelper {
             if (mc == null) {
                 return;
             }
-            // 1.16 - 1.21.11
-            try {
-                Method m = mc.getClass().getMethod("setScreen", Screen.class);
-                m.invoke(mc, screen);
-                return;
-            } catch (NoSuchMethodException ignored) {
+            // 1.16 - 1.21.11. Loom doesn't remap reflection strings, so Fabric
+            // runtimes need the intermediary name alongside the Mojang one
+            for (String name : SET_SCREEN_NAMES) {
+                try {
+                    Method m = mc.getClass().getMethod(name, Screen.class);
+                    m.invoke(mc, screen);
+                    return;
+                } catch (NoSuchMethodException ignored) {
+                }
             }
             // 26.4+
             try {

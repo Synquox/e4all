@@ -17,30 +17,35 @@ public final class DisconnectScreens {
     }
 
     private static final class DisconnectedScreenReflection {
-        static final Field REASON_FIELD = findField("reason");
-        static final Field DETAILS_FIELD = findField("details");
-        static final Field PARENT_FIELD = findField("parent");
+        // Mojang name first, then the Fabric intermediary name (Loom doesn't remap reflection strings)
+        static final Field REASON_FIELD = findField("reason", "field_2457");
+        static final Field DETAILS_FIELD = findField("details", "field_52131");
+        static final Field PARENT_FIELD = findField("parent", "field_2456");
         static final Method DETAILS_REASON_METHOD = findDetailsReasonMethod(DETAILS_FIELD);
 
-        private static Field findField(String name) {
-            try {
-                Field f = DisconnectedScreen.class.getDeclaredField(name);
-                f.setAccessible(true);
-                return f;
-            } catch (Throwable ignored) {
-                return null;
+        private static Field findField(String... names) {
+            for (String name : names) {
+                try {
+                    Field f = DisconnectedScreen.class.getDeclaredField(name);
+                    f.setAccessible(true);
+                    return f;
+                } catch (Throwable ignored) {
+                }
             }
+            return null;
         }
 
         private static Method findDetailsReasonMethod(Field detailsField) {
             if (detailsField == null) return null;
-            try {
-                Method m = detailsField.getType().getMethod("reason");
-                m.setAccessible(true);
-                return m;
-            } catch (Throwable ignored) {
-                return null;
+            for (String name : new String[]{"reason", "comp_2853"}) {
+                try {
+                    Method m = detailsField.getType().getMethod(name);
+                    m.setAccessible(true);
+                    return m;
+                } catch (Throwable ignored) {
+                }
             }
+            return null;
         }
     }
 
@@ -49,20 +54,24 @@ public final class DisconnectScreens {
 
         private static Component resolveGenericDisconnectMessage() {
             Component generic = firstStaticComponent("net.minecraft.client.multiplayer.ClientCommonPacketListenerImpl");
-            return generic != null ? generic : firstStaticComponent("net.minecraft.client.multiplayer.ClientPacketListener");
+            if (generic == null) generic = firstStaticComponent("net.minecraft.class_8673");
+            if (generic == null) generic = firstStaticComponent("net.minecraft.client.multiplayer.ClientPacketListener");
+            return generic != null ? generic : firstStaticComponent("net.minecraft.class_634");
         }
     }
 
     private static final ClassValue<Method> COMPONENT_KEY_METHOD = new ClassValue<>() {
         @Override
         protected Method computeValue(Class<?> cls) {
-            try {
-                Method m = cls.getMethod("getKey");
-                m.setAccessible(true);
-                return m;
-            } catch (Throwable ignored) {
-                return null;
+            for (String name : new String[]{"getKey", "method_11022"}) {
+                try {
+                    Method m = cls.getMethod(name);
+                    m.setAccessible(true);
+                    return m;
+                } catch (Throwable ignored) {
+                }
             }
+            return null;
         }
     };
 
@@ -136,7 +145,10 @@ public final class DisconnectScreens {
                 field.setAccessible(true);
                 Object value = field.get(null);
                 if (value instanceof Component c) {
-                    if ("GENERIC_DISCONNECT_MESSAGE".equals(field.getName())) return c;
+                    String fieldName = field.getName();
+                    if ("GENERIC_DISCONNECT_MESSAGE".equals(fieldName)
+                            || "field_45594".equals(fieldName)
+                            || "field_26620".equals(fieldName)) return c;
                     if (fallback == null) fallback = c;
                 }
             }

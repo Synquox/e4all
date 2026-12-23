@@ -294,15 +294,17 @@ public final class VoiceControl {
         @Override
         protected MemberReader<MinecraftServer> computeValue(Class<?> type) {
             MemberReader<MinecraftServer> reader = resolveFieldOrMethod(type, MinecraftServer.class,
-                    new String[]{"server"}, false);
+                    new String[]{"server", "field_13995", "f_8924_"}, false);
             if (reader != null) return reader;
-            try {
-                Method m = type.getMethod("getServer");
-                if (m.getParameterCount() == 0 && MinecraftServer.class.isAssignableFrom(m.getReturnType())) {
-                    m.setAccessible(true);
-                    return target -> (MinecraftServer) m.invoke(target);
-                }
-            } catch (Throwable ignored) {}
+            for (String name : new String[]{"getServer", "method_5682"}) {
+                try {
+                    Method m = type.getMethod(name);
+                    if (m.getParameterCount() == 0 && MinecraftServer.class.isAssignableFrom(m.getReturnType())) {
+                        m.setAccessible(true);
+                        return target -> (MinecraftServer) m.invoke(target);
+                    }
+                } catch (Throwable ignored) {}
+            }
             reader = resolveFieldOrMethod(type, MinecraftServer.class, new String[0], false);
             return reader != null ? reader : target -> null;
         }
