@@ -5,6 +5,7 @@ import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.llamalad7.mixinextras.sugar.Local;
 import io.netty.bootstrap.Bootstrap;
 import io.netty.channel.*;
+import link.e4all.Config;
 import link.e4all.DialtoneConnectionExtensions;
 import link.e4all.E4allClient;
 import link.e4all.E4allTunnels;
@@ -81,11 +82,30 @@ public abstract class ConnectionMixin implements DialtoneConnectionExtensions {
     @Unique
     private static void e4all$onConnectHead(InetSocketAddress inetSocketAddress, Connection connection) {
         if (inetSocketAddress instanceof SmugglersInetSocketAddress smuggledAddress) {
-            e4mc$smuggledDialtoneAddress.set(new DialtoneAddress(smuggledAddress.ticket));
+            e4mc$smuggledDialtoneAddress.set(e4all$newSmuggledDialtoneAddress(smuggledAddress.ticket));
             E4allTunnels.register(connection);
         } else {
             VoiceBridge.setPendingDialtoneTicket(null);
         }
+    }
+
+    @Unique
+    private static DialtoneAddress e4all$newSmuggledDialtoneAddress(String ticket) {
+        DialtoneAddress existing = e4mc$smuggledDialtoneAddress.get();
+        char[] pendingPassword;
+        boolean shouldWipe = false;
+        if (existing != null && ticket != null && ticket.equals(existing.actualAddress) && existing.authPassword != null) {
+            // connect()/connectToServer() can both hit this hook for one connection; never drop or wipe existing.
+            pendingPassword = existing.authPassword;
+        } else {
+            pendingPassword = link.e4all.auth.PendingPasswordAuth.consume(ticket);
+            shouldWipe = pendingPassword != null;
+        }
+        DialtoneAddress address = new DialtoneAddress(ticket, DialtoneAddress.GAME_ALPN, pendingPassword);
+        if (shouldWipe) {
+            java.util.Arrays.fill(pendingPassword, '\0');
+        }
+        return address;
     }
 
     @Unique
@@ -138,7 +158,7 @@ public abstract class ConnectionMixin implements DialtoneConnectionExtensions {
     @Unique
     private static void e4all$prepareConnectToServer(InetSocketAddress inetSocketAddress) {
         if (inetSocketAddress instanceof SmugglersInetSocketAddress smuggledAddress) {
-            e4mc$smuggledDialtoneAddress.set(new DialtoneAddress(smuggledAddress.ticket));
+            e4mc$smuggledDialtoneAddress.set(e4all$newSmuggledDialtoneAddress(smuggledAddress.ticket));
         } else {
             VoiceBridge.setPendingDialtoneTicket(null);
         }
@@ -201,7 +221,7 @@ public abstract class ConnectionMixin implements DialtoneConnectionExtensions {
         if (dialtoneAddress != null) {
             E4allClient.LOGGER.info("e4all: Dialtone ticket found; attempting direct-only P2P game connection");
             var ret = instance.connect(dialtoneAddress);
-            return e4all$withDirectOnlyFailure(ret);
+            return e4all$withDirectOnlyFailure(ret, dialtoneAddress.actualAddress);
         } else {
             return operation.call(instance, inetHost, inetPort);
         }
@@ -213,41 +233,92 @@ public abstract class ConnectionMixin implements DialtoneConnectionExtensions {
         if (dialtoneAddress != null) {
             E4allClient.LOGGER.info("e4all: Dialtone ticket found; attempting direct-only P2P game connection");
             var ret = instance.connect(dialtoneAddress);
-            return e4all$withDirectOnlyFailure(ret);
+            return e4all$withDirectOnlyFailure(ret, dialtoneAddress.actualAddress);
         } else {
             return operation.call(instance, remoteAddress);
         }
     }
 
     @Unique
-    private static ChannelFuture e4all$withDirectOnlyFailure(ChannelFuture directFuture) {
+    private static ChannelFuture e4all$withDirectOnlyFailure(ChannelFuture directFuture, String ticket) {
         e4mc$originalChannelClass.remove();
         e4mc$originalGroup.remove();
         e4mc$originalHandler.remove();
+        final long contextId = link.e4all.p2p.GuestJoinAttempt.contextForTicket(ticket);
         EventLoop eventLoop = directFuture.channel().eventLoop();
         DefaultChannelPromise result = new DefaultChannelPromise(directFuture.channel(), eventLoop);
         java.util.concurrent.atomic.AtomicBoolean timedOut = new java.util.concurrent.atomic.AtomicBoolean(false);
-        long connectTimeoutMs = 15_000L;
+        long configuredTimeoutMs = 15_000L;
+        try {
+            configuredTimeoutMs = Math.max(1_000L, Math.min(120_000L,
+                    Config.INSTANCE.directConnectTimeoutMs.value()));
+        } catch (Throwable ignored) {}
+        final long connectTimeoutMs = contextId > 0L
+                ? link.e4all.p2p.GuestJoinAttempt.transportTimeoutMs(contextId, configuredTimeoutMs)
+                : configuredTimeoutMs;
         java.util.concurrent.ScheduledFuture<?> timeout = eventLoop.schedule(() -> {
             if (directFuture.isDone() || result.isDone()) {
                 return;
             }
             timedOut.set(true);
-            String msg = "Direct P2P connection timed out after " + connectTimeoutMs
-                    + " ms (relays are disabled). If the host is on a mobile hotspot/CGNAT and you are on a different IPv4-only network, direct P2P cannot punch through without IPv6, UPnP/NAT-PMP/PCP, or UDP port forwarding.";
-            E4allClient.LOGGER.warn("e4all: {}", msg);
+            link.e4all.p2p.ConnectionDiagnostics.Diagnosis diagnosis =
+                    link.e4all.p2p.ConnectionDiagnostics.diagnoseForTicket(ticket, null, true);
+            link.e4all.p2p.ConnectionDiagnostics.clearContext(ticket);
+            E4allClient.LOGGER.warn("e4all: Direct P2P connection timed out after {} ms (reason={}, relays are disabled).",
+                    connectTimeoutMs, diagnosis.reason());
             // fail promise before closing so ConnectScreen doesn't hit an NPE on ClosedChannelException
-            result.tryFailure(new java.io.IOException(msg));
+            result.tryFailure(new java.io.IOException(diagnosis.message()));
+            if (contextId > 0L) {
+                link.e4all.p2p.GuestJoinAttempt.unbindTicket(ticket, contextId);
+                link.e4all.p2p.GuestJoinAttempt.transportFailed(
+                        contextId, link.e4all.p2p.JoinStateMachine.FailureKind.TIMEOUT);
+            }
             try {
                 directFuture.cancel(false);
                 directFuture.channel().close();
             } catch (Throwable ignored) {}
         }, connectTimeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS);
+        if (contextId > 0L) {
+            link.e4all.p2p.GuestJoinAttempt.registerTransportCanceler(contextId, () -> {
+                if (result.isDone()) {
+                    return;
+                }
+                link.e4all.p2p.ConnectionDiagnostics.clearContext(ticket);
+                result.tryFailure(new java.io.IOException(e4all$tr(
+                        "text.e4all_minecraft.direct.cancelled",
+                        "Connection cancelled.")));
+                try {
+                    directFuture.cancel(false);
+                    directFuture.channel().close();
+                } catch (Throwable ignored) {}
+            });
+        }
+        // ConnectScreen cancels the returned promise directly (channelFuture.cancel(true))
+        // rather than notifying our screens' onClose(). Forward external cancellation to
+        // the orchestrator so we get a single CANCELLED outcome and never trigger signaling.
+        result.addListener(rf -> {
+            if (!rf.isCancelled()) {
+                return;
+            }
+            try {
+                if (!timeout.isDone()) timeout.cancel(false);
+            } catch (Throwable ignored) {}
+            link.e4all.p2p.ConnectionDiagnostics.clearContext(ticket);
+            if (contextId > 0L) {
+                link.e4all.p2p.GuestJoinAttempt.unbindTicket(ticket, contextId);
+                link.e4all.p2p.GuestJoinAttempt.cancelContext(contextId);
+            }
+            try {
+                directFuture.cancel(false);
+                directFuture.channel().close();
+            } catch (Throwable ignored) {}
+        });
         directFuture.addListener(f -> {
             try {
                 if (!timeout.isDone()) timeout.cancel(false);
             } catch (Throwable ignored) {}
             if (f.isSuccess()) {
+                link.e4all.p2p.ConnectionDiagnostics.clearContext(ticket);
                 if (timedOut.get() || result.isDone()) {
                     try {
                         directFuture.channel().close();
@@ -256,14 +327,37 @@ public abstract class ConnectionMixin implements DialtoneConnectionExtensions {
                 }
                 E4allClient.LOGGER.info("e4all: direct P2P game connection established");
                 result.trySuccess();
+                if (contextId > 0L) {
+                    link.e4all.p2p.GuestJoinAttempt.unbindTicket(ticket, contextId);
+                    link.e4all.p2p.GuestJoinAttempt.transportSucceeded(contextId);
+                }
             } else {
                 if (timedOut.get() || result.isDone()) {
                     return;
                 }
                 Throwable cause = f.cause();
-                String detail = e4all$describeConnectFailure(cause);
-                E4allClient.LOGGER.warn("e4all: direct P2P connection failed (relays are disabled): {}", detail);
-                result.tryFailure(e4all$ensureNonNullMessage(cause, detail));
+                boolean cancelled = f.isCancelled();
+                String rawDetail = e4all$describeConnectFailure(cause);
+                link.e4all.p2p.ConnectionDiagnostics.Diagnosis diagnosis =
+                        link.e4all.p2p.ConnectionDiagnostics.diagnoseForTicket(ticket, cause, false);
+                link.e4all.p2p.ConnectionDiagnostics.clearContext(ticket);
+                String userMessage = e4all$pickUserConnectError(cause, rawDetail, diagnosis);
+                E4allClient.LOGGER.warn("e4all: direct P2P connection failed (reason={}, relays are disabled): {}",
+                        diagnosis.reason(), rawDetail);
+                if (cancelled) {
+                    result.tryFailure(new java.io.IOException(e4all$tr(
+                            "text.e4all_minecraft.direct.cancelled",
+                            "Connection cancelled.")));
+                } else {
+                    result.tryFailure(e4all$wrapWithUserMessage(cause, userMessage));
+                }
+                if (contextId > 0L) {
+                    link.e4all.p2p.JoinStateMachine.FailureKind kind = cancelled
+                            ? link.e4all.p2p.JoinStateMachine.FailureKind.CANCELLED
+                            : link.e4all.p2p.GuestJoinAttempt.classifyFailure(cause, false, diagnosis);
+                    link.e4all.p2p.GuestJoinAttempt.unbindTicket(ticket, contextId);
+                    link.e4all.p2p.GuestJoinAttempt.transportFailed(contextId, kind);
+                }
                 try {
                     directFuture.channel().close();
                 } catch (Throwable ignored) {}
@@ -273,9 +367,43 @@ public abstract class ConnectionMixin implements DialtoneConnectionExtensions {
     }
 
     @Unique
+    private static String e4all$pickUserConnectError(
+            Throwable cause,
+            String rawDetail,
+            link.e4all.p2p.ConnectionDiagnostics.Diagnosis diagnosis
+    ) {
+        if (cause != null && e4all$isAuthMessage(rawDetail)) {
+            return rawDetail;
+        }
+        return diagnosis != null && diagnosis.message() != null && !diagnosis.message().isBlank()
+                ? diagnosis.message()
+                : rawDetail;
+    }
+
+    @Unique
+    private static boolean e4all$isAuthMessage(String msg) {
+        if (msg == null || msg.isBlank()) {
+            return false;
+        }
+        String lower = msg.toLowerCase(java.util.Locale.ROOT);
+        return lower.contains("password") || lower.contains("too many password attempts");
+    }
+
+    @Unique
+    private static Throwable e4all$wrapWithUserMessage(Throwable cause, String userMessage) {
+        java.io.IOException wrapped = new java.io.IOException(userMessage);
+        if (cause != null) {
+            wrapped.initCause(cause);
+        }
+        return wrapped;
+    }
+
+    @Unique
     private static String e4all$describeConnectFailure(Throwable cause) {
         if (cause == null) {
-            return "Direct P2P connection failed (relays are disabled).";
+            return e4all$tr(
+                    "text.e4all_minecraft.direct.failed",
+                    "Couldn't connect to the host directly. Try having the other player host, turning off any VPN, or asking for a new invite code.");
         }
         String msg = cause.getMessage();
         if (msg != null && !msg.isBlank()) {
@@ -290,8 +418,22 @@ public abstract class ConnectionMixin implements DialtoneConnectionExtensions {
             curr = curr.getCause();
         }
         return cause instanceof java.nio.channels.ClosedChannelException
-                ? "Direct P2P connection closed before establishing (relays are disabled)."
-                : "Direct P2P connection failed (" + cause.getClass().getSimpleName() + "; relays are disabled).";
+                ? e4all$tr(
+                        "text.e4all_minecraft.direct.closed",
+                        "Connection closed before joining. Ask the host for a new invite code, or try having the other player host.")
+                : e4all$tr(
+                        "text.e4all_minecraft.direct.failedRetry",
+                        "Couldn't connect directly. Try having the other player host, turning off any VPN, or using a different network.");
+    }
+
+    @Unique
+    private static String e4all$tr(String key, String fallback) {
+        try {
+            String resolved = link.e4all.Mirror.getString(link.e4all.Mirror.translatable(key));
+            return (resolved == null || resolved.isBlank() || resolved.equals(key)) ? fallback : resolved;
+        } catch (Throwable ignored) {
+            return fallback;
+        }
     }
 
     @Unique
@@ -427,6 +569,19 @@ public abstract class ConnectionMixin implements DialtoneConnectionExtensions {
 
     @Inject(method = {"disconnect", "m_129507_"}, at = @At("HEAD"), require = 0)
     private void e4all$onDisconnect(@Coerce Object reason, CallbackInfo ci) {
+        if (channel instanceof DialtoneChannel && e4all$isConnectAborted(reason)) {
+            try {
+                java.net.SocketAddress remote = channel.remoteAddress();
+                String ticket = remote instanceof DialtoneAddress da ? da.actualAddress : null;
+                if (ticket != null) {
+                    long ctx = link.e4all.p2p.GuestJoinAttempt.contextForTicket(ticket);
+                    if (ctx > 0L) {
+                        link.e4all.p2p.GuestJoinAttempt.unbindTicket(ticket, ctx);
+                        link.e4all.p2p.GuestJoinAttempt.cancelContext(ctx);
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
         // voice cleanup on game connection drop (clean or raw reset)
         if (link.e4all.Agnos.isClient()) {
             try {
@@ -438,6 +593,23 @@ public abstract class ConnectionMixin implements DialtoneConnectionExtensions {
                 link.e4all.E4allClient.LOGGER.debug("e4all voice: client voice cleanup failed", t);
             }
         }
+    }
+
+    @Unique
+    private static boolean e4all$isConnectAborted(Object reason) {
+        if (reason == null) {
+            return false;
+        }
+        try {
+            if (reason instanceof Component comp) {
+                String text = link.e4all.Mirror.getString(comp);
+                String aborted = e4all$tr("connect.aborted", "Aborted");
+                if (text != null && (text.equals(aborted) || text.equals("connect.aborted"))) {
+                    return true;
+                }
+            }
+        } catch (Throwable ignored) {}
+        return reason.toString().contains("connect.aborted");
     }
 
 

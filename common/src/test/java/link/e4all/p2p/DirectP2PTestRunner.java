@@ -523,8 +523,10 @@ public final class DirectP2PTestRunner {
             DirectCandidate a = DirectCandidate.address(DirectCandidate.CandidateType.IPV4_STUN, "203.0.113.5", 40001, now);
             DirectCandidate b = DirectCandidate.address(DirectCandidate.CandidateType.IPV4_STUN, "203.0.113.5", 40001, now);
             DirectCandidate c = DirectCandidate.address(DirectCandidate.CandidateType.IPV4_STUN, "203.0.113.5", 50002, now);
+            DirectCandidate d = DirectCandidate.address(DirectCandidate.CandidateType.IPV4_STUN, "203.0.113.6", 40001, now);
             assertFalse(HolePunchCoordinator.isLikelySymmetricNat(a, b), "same port is not symmetric");
             assertTrue(HolePunchCoordinator.isLikelySymmetricNat(a, c), "different port indicates symmetric NAT");
+            assertTrue(HolePunchCoordinator.isLikelySymmetricNat(a, d), "different public IP indicates symmetric NAT");
 
             HolePunchCoordinator.stashPendingGuestPunch("ticketA", new String[]{"203.0.113.5:40001"}, now + 400L);
             assertEquals(0, HolePunchCoordinator.consumePendingHostAddrs("otherTicket").length, "wrong ticket ignored");

@@ -37,6 +37,7 @@ public class E4mcClient {
 
     public static void init() {
         Config.INSTANCE.id();
+        migrateRetiredInviteCodeUrl();
         link.e4all.UuidFixer.configure(Services.AGNOS.configDir(), null);
         DialtoneRelayMap.setUrl(Config.INSTANCE.dialtoneRelayMap.value());
         DesktopNatives.prepare(Services.AGNOS.configDir(), msg -> {
@@ -54,6 +55,16 @@ public class E4mcClient {
             }
             DialtoneAmbientSession.INSTANCE.stop();
         }, "e4all-legacy-shutdown-hook"));
+    }
+
+    private static void migrateRetiredInviteCodeUrl() {
+        String configured = Config.INSTANCE.inviteCodeServiceUrl.value();
+        if (configured == null) return;
+        String normalized = configured.trim().replaceAll("/+$", "");
+        if (normalized.equalsIgnoreCase("https://invite.e4all.link")) {
+            Config.INSTANCE.inviteCodeServiceUrl.setValue(Config.DEFAULT_INVITE_CODE_SERVICE_URL);
+            LOGGER.info("Updated the retired invite-code URL to the current service endpoint");
+        }
     }
 
     public static void sendClientMessage(final IChatComponent message) {

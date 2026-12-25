@@ -1,303 +1,337 @@
 package link.e4all;
 
-import link.e4all.dialtone.DialtoneAmbientSession;
 import link.e4all.p2p.BackendClients;
 import link.e4all.p2p.ConnectionCode;
-import link.e4all.p2p.HolePunchCoordinator;
-import link.e4mc.iroh.Endpoint;
+import link.e4all.p2p.ConnectionDiagnostics;
+import link.e4all.p2p.GuestJoinAttempt;
+import link.e4all.p2p.JoinState;
+import link.e4all.p2p.JoinStateMachine;
+import link.e4all.servers.GuestServerStore;
+import link.e4all.servers.ServerPasswordScreen;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.StringWidget;
-import net.minecraft.client.gui.screens.ConnectScreen;
 import net.minecraft.client.gui.screens.Screen;
-import net.minecraft.client.multiplayer.ServerData;
-import net.minecraft.client.multiplayer.resolver.ServerAddress;
 import net.minecraft.network.chat.Component;
 
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public class E4allJoinScreen extends Screen {
+    public enum Mode {
+        ADD_SERVER,
+        DIRECT_CONNECT
+    }
+
     private static final String[] SPINNER = {"|", "/", "-", "\\"};
-    private static final String DEFAULT_STATUS = "Enter a code from your friend to join.";
 
     private final Screen parent;
-    private EditBox shortCodeInput;
-    private EditBox longCodeInput;
-    private Button joinButton;
-    private Button pasteShortButton;
-    private Button pasteLongButton;
+    private final Mode mode;
+    private EditBox nameInput;
+    private EditBox codeInput;
+    private Button actionButton;
     private StringWidget statusWidget;
-    private volatile String statusMessage = DEFAULT_STATUS;
+    private volatile String statusMessage;
     private volatile int statusColor = 0xCCCCCC;
     private volatile boolean isBusy = false;
-    private volatile boolean connectLaunched = false;
     private final AtomicBoolean closed = new AtomicBoolean(false);
+    private GuestJoinController joinController;
     private long tickCount = 0L;
 
     public E4allJoinScreen(Screen parent) {
-        super(Mirror.literal("e4all Join"));
+        this(parent, Mode.ADD_SERVER);
+    }
+
+    public E4allJoinScreen(Screen parent, Mode mode) {
+        super(Mirror.translatable(mode == Mode.ADD_SERVER
+                ? "text.e4all_minecraft.servers.join.title.add"
+                : "text.e4all_minecraft.servers.join.title.direct"));
         this.parent = parent;
+        this.mode = mode == null ? Mode.ADD_SERVER : mode;
+        this.statusMessage = Mirror.translatedString(this.mode == Mode.ADD_SERVER
+                ? "text.e4all_minecraft.servers.join.status.addHint"
+                : "text.e4all_minecraft.servers.join.status.directHint");
     }
 
     @Override
     protected void init() {
+        this.closed.set(false);
         int centerX = this.width / 2;
-        int boxWidth = Math.min(280, this.width - 108);
-        int pasteWidth = 64;
-        int rowLeft = centerX - (boxWidth + 6 + pasteWidth) / 2;
-        int shortY = Math.max(62, this.height / 2 - 42);
-        int longY = shortY + 42;
-        int fullRowWidth = boxWidth + 6 + pasteWidth;
+        int boxWidth = Math.min(280, this.width - 60);
+        int left = centerX - boxWidth / 2;
+        int y = Math.max(46, this.height / 2 - 60);
 
-        // use StringWidget so we don't depend on GuiGraphics
-        this.addRenderableWidget(new StringWidget(0, Math.max(20, shortY - 34), this.width, 10, this.title, this.font));
+        this.addCenteredText(Math.max(14, y - 34), this.title);
 
-        this.addRenderableWidget(new StringWidget(rowLeft, shortY - 12, fullRowWidth, 10,
-                styled("Invite Code:", ChatFormatting.WHITE), this.font));
-        this.shortCodeInput = new EditBox(this.font, rowLeft, shortY, boxWidth, 20,
-                Mirror.literal("Invite Code"));
-        this.shortCodeInput.setMaxLength(16);
-        this.shortCodeInput.setHint(Mirror.literal("XXXX-XXXX"));
-        this.addRenderableWidget(this.shortCodeInput);
+        if (this.mode == Mode.ADD_SERVER) {
+            this.nameInput = new EditBox(this.font, left, y, boxWidth, 20,
+                    Mirror.translatable("text.e4all_minecraft.servers.join.field.name"));
+            this.nameInput.setMaxLength(GuestServerStore.MAX_NAME_LENGTH);
+            this.nameInput.setHint(Mirror.translatable("text.e4all_minecraft.servers.join.field.nameHint"));
+            this.addRenderableWidget(this.nameInput);
 
-        this.pasteShortButton = Button.builder(Mirror.literal("Paste"), b -> pasteInto(this.shortCodeInput, true))
-                .bounds(rowLeft + boxWidth + 6, shortY, pasteWidth, 20).build();
-        this.addRenderableWidget(this.pasteShortButton);
+            y += 36;
+        }
 
-        this.addRenderableWidget(new StringWidget(rowLeft, longY - 12, fullRowWidth, 10,
-                styled("Full Code (optional):", ChatFormatting.WHITE), this.font));
-        this.longCodeInput = new EditBox(this.font, rowLeft, longY, boxWidth, 20,
-                Mirror.literal("Full Code"));
-        this.longCodeInput.setMaxLength(8192);
-        this.longCodeInput.setHint(Mirror.literal("v1_..."));
-        this.addRenderableWidget(this.longCodeInput);
+        this.codeInput = new EditBox(this.font, left, y, boxWidth, 20,
+                Mirror.translatable("text.e4all_minecraft.servers.join.field.code"));
+        this.codeInput.setMaxLength(8192);
+        this.codeInput.setHint(Mirror.translatable(this.mode == Mode.ADD_SERVER
+                ? "text.e4all_minecraft.servers.join.field.codeHintAdd"
+                : "text.e4all_minecraft.servers.join.field.codeHintDirect"));
+        this.addRenderableWidget(this.codeInput);
 
-        this.pasteLongButton = Button.builder(Mirror.literal("Paste"), b -> pasteInto(this.longCodeInput, false))
-                .bounds(rowLeft + boxWidth + 6, longY, pasteWidth, 20).build();
-        this.addRenderableWidget(this.pasteLongButton);
-
-        int btnY = longY + 34;
-        int halfBtn = Math.min(130, fullRowWidth / 2);
-        this.joinButton = Button.builder(Mirror.literal("Join"), b -> startJoin())
-                .bounds(centerX - halfBtn - 4, btnY, halfBtn, 20).build();
-        this.addRenderableWidget(this.joinButton);
-
-        Button backButton = Button.builder(Mirror.literal("Back"), b -> onClose())
-                .bounds(centerX + 4, btnY, halfBtn, 20).build();
+        y += 32;
+        int half = Math.min(130, boxWidth / 2);
+        this.actionButton = Button.builder(Mirror.translatable(this.mode == Mode.ADD_SERVER
+                        ? "text.e4all_minecraft.servers.join.button.add"
+                        : "text.e4all_minecraft.servers.join.button.connect"),
+                b -> startAction()).bounds(centerX - half - 4, y, half, 20).build();
+        this.addRenderableWidget(this.actionButton);
+        Button backButton = Button.builder(Mirror.translatable("text.e4all_minecraft.common.back"), b -> onClose())
+                .bounds(centerX + 4, y, half, 20).build();
         this.addRenderableWidget(backButton);
 
-        if (this.connectLaunched) {
-            this.connectLaunched = false;
-            this.isBusy = false;
-            this.statusMessage = DEFAULT_STATUS;
-            this.statusColor = 0xCCCCCC;
-        }
-
-        this.statusWidget = new StringWidget(0, longY + 66, this.width, 10, statusComponent(), this.font);
+        Component sc = statusComponent();
+        int sw = Math.min(this.font.width(sc), this.width);
+        this.statusWidget = new StringWidget(Math.max(0, (this.width - sw) / 2), y + 30, sw, 10, sc, this.font);
         this.addRenderableWidget(this.statusWidget);
 
-        this.setInitialFocus(this.shortCodeInput);
+        this.setInitialFocus(this.codeInput);
     }
 
-    private void pasteInto(EditBox target, boolean isShortField) {
-        String clip = Minecraft.getInstance().keyboardHandler.getClipboard();
-        if (clip == null || clip.isBlank()) {
-            setStatus("Clipboard is empty.", 0xFFAA00);
-            return;
-        }
-        String trimmed = clip.trim();
-        target.setValue(trimmed);
-        if (isShortField && this.longCodeInput != null) {
-            this.longCodeInput.setValue("");
-        } else if (!isShortField && this.shortCodeInput != null) {
-            this.shortCodeInput.setValue("");
-        }
-        setStatus("Pasted from clipboard.", 0x55FF55);
+    private void addCenteredText(int y, Component text) {
+        int w = Math.min(this.font.width(text), this.width);
+        int x = Math.max(0, (this.width - w) / 2);
+        this.addRenderableWidget(new StringWidget(x, y, w, 10, text, this.font));
     }
 
-    private void startJoin() {
-        if (isBusy) {
+    private void startAction() {
+        if (isBusy) return;
+        String codeRaw = this.codeInput != null ? this.codeInput.getValue().trim() : "";
+        String nameRaw = this.nameInput != null ? this.nameInput.getValue().trim() : "";
+        if (codeRaw.isEmpty()) {
+            setStatus(Mirror.translatedString("text.e4all_minecraft.servers.join.error.pasteCode"), 0xFFAA00);
             return;
         }
-        String shortRaw = this.shortCodeInput != null ? this.shortCodeInput.getValue().trim() : "";
-        String longRaw = this.longCodeInput != null ? this.longCodeInput.getValue().trim() : "";
-
-        if (!longRaw.isEmpty()) {
-            ConnectionCode.Parsed parsed = ConnectionCode.parse(longRaw);
-            if (parsed.kind() != ConnectionCode.Kind.LONG_DIRECT) {
-                setStatus(parsed.errorMessage() != null ? parsed.errorMessage() : "That code doesn't look right.", 0xFF5555);
-                return;
-            }
-            if (parsed.errorMessage() != null) {
-                setStatus(parsed.errorMessage(), 0xFF5555);
-                return;
-            }
-            setBusy(true);
-            setStatus("Connecting...", 0x55FFFF);
-            launchConnect("v1_" + parsed.irohTicket());
-            return;
-        }
-
-        if (shortRaw.isEmpty()) {
-            setStatus("Please enter a code first.", 0xFFAA00);
-            return;
-        }
-
-        // handle pasting a full v1_ code into the short code box
-        ConnectionCode.Parsed parsed = ConnectionCode.parse(shortRaw);
+        ConnectionCode.Parsed parsed = ConnectionCode.parse(codeRaw);
         if (parsed.kind() == ConnectionCode.Kind.LONG_DIRECT) {
             if (parsed.errorMessage() != null) {
                 setStatus(parsed.errorMessage(), 0xFF5555);
                 return;
             }
-            setBusy(true);
-            setStatus("Connecting...", 0x55FFFF);
-            launchConnect("v1_" + parsed.irohTicket());
+            if (parsed.irohTicket() == null || parsed.irohTicket().isBlank()) {
+                setStatus(Mirror.translatedString("text.e4all_minecraft.servers.join.error.invalidDirect"), 0xFF5555);
+                return;
+            }
+            handleLongCode(nameRaw, codeRaw, parsed);
             return;
         }
-
-        if (parsed.kind() == ConnectionCode.Kind.INVALID) {
-            setStatus(parsed.errorMessage() != null ? parsed.errorMessage() : "That code doesn't look right.", 0xFF5555);
+        if (parsed.kind() == ConnectionCode.Kind.SHORT_INVITE) {
+            resolveShortCode(nameRaw, parsed.shortCode());
             return;
         }
+        setStatus(parsed.errorMessage() != null ? parsed.errorMessage()
+                : Mirror.translatedString("text.e4all_minecraft.servers.join.error.looksWrong"), 0xFF5555);
+    }
 
-        String shortCode = parsed.shortCode();
-        String inviteUrl = "";
-        String signalingUrl = "";
-        String stunRaw = "";
+    private void handleLongCode(String localName, String rawCode, ConnectionCode.Parsed parsed) {
+        String ticket = parsed.irohTicket();
+        if (!parsed.candidates().isEmpty()) {
+            link.e4all.p2p.ConnectionDiagnostics.recordHostCandidates(ticket, parsed.candidates());
+        }
+        GuestServerStore.Entry entry = GuestServerStore.add(localName, rawCode);
+        String displayName = entry.displayName();
+        entry.passwordRequired = parsed.passwordRequired();
+        entry.lastStatus = "direct";
+        entry.lastError = null;
+        entry.lastCheckedAtMs = System.currentTimeMillis();
+        GuestServerStore.update(entry);
+
+        if (this.mode == Mode.ADD_SERVER) {
+            ScreenWidgetHelper.setScreen(this.parent);
+            return;
+        }
+        if (parsed.passwordRequired()) {
+            ScreenWidgetHelper.setScreen(new ServerPasswordScreen(
+                    this.parent, ticket, null, displayName, entry.displayCode(),
+                    entry.motd, entry.lastStatus));
+            return;
+        }
+        startConnect(ticket, displayName, null);
+    }
+
+    private void startConnect(String ticket, String displayName, String sessionId) {
+        setBusy(true);
+        setStatus(Mirror.translatedString("text.e4all_minecraft.servers.join.status.directConnecting"), 0x55FFFF);
+        GuestJoinController controller = new GuestJoinController(
+                this.parent,
+                ticket,
+                displayName,
+                null,
+                sessionId,
+                new GuestJoinController.Callbacks() {
+                    @Override
+                    public void onState(JoinState state) {
+                        if (closed.get()) return;
+                        switch (state) {
+                            case DIRECT_CONNECTING -> setStatus(Mirror.translatedString(
+                                    "text.e4all_minecraft.servers.join.status.directConnecting"), 0x55FFFF);
+                            case SIGNALING_PREPARING -> setStatus(Mirror.translatedString(
+                                    "text.e4all_minecraft.servers.join.status.signalingPreparing"), 0x55FFFF);
+                            case CONNECTING -> setStatus(Mirror.translatedString(
+                                    "text.e4all_minecraft.servers.join.status.coordinatedConnecting"), 0x55FFFF);
+                            case CONNECTED -> setStatus(Mirror.translatedString(
+                                    "text.e4all_minecraft.servers.join.status.connected"), 0x55FF55);
+                            default -> {
+                            }
+                        }
+                    }
+
+                    @Override
+                    public void onOutcome(GuestJoinAttempt.JoinOutcome outcome) {
+                        if (closed.get()) return;
+                        if (outcome.state() == JoinState.CANCELLED) {
+                            setBusy(false);
+                            setStatus(Mirror.translatedString(
+                                    "text.e4all_minecraft.servers.join.status.cancelled"), 0xFFAA00);
+                        } else if (!outcome.success()) {
+                            setBusy(false);
+                            setStatus(joinFailureMessage(outcome.failure()), 0xFF5555);
+                        }
+                    }
+                },
+                r -> Minecraft.getInstance().execute(r));
+        this.joinController = controller;
+        controller.start();
+    }
+
+    private static String joinFailureMessage(JoinStateMachine.FailureKind failure) {
+        if (failure == JoinStateMachine.FailureKind.START_FAILURE) {
+            return Mirror.translatedString("text.e4all_minecraft.servers.join.error.couldNotStartRetry");
+        }
+        if (failure == JoinStateMachine.FailureKind.INCOMPATIBLE) {
+            return Mirror.translatedString("text.e4all_minecraft.servers.join.error.incompatible");
+        }
+        return Mirror.translatedString("text.e4all_minecraft.servers.join.error.connectFailed");
+    }
+
+    private void resolveShortCode(String localName, String shortCode) {
+        String inviteUrl;
+        try {
+            inviteUrl = Config.INSTANCE.inviteCodeServiceUrl.value();
+        } catch (Throwable t) {
+            inviteUrl = "";
+        }
+        if (inviteUrl == null || inviteUrl.isBlank()) {
+            setStatus(Mirror.translatedString("text.e4all_minecraft.servers.join.error.shortUnavailable"), 0xFF5555);
+            return;
+        }
         int timeoutMs = 5000;
         int maxRetries = 2;
         try {
-            inviteUrl = Config.INSTANCE.inviteCodeServiceUrl.value();
-            signalingUrl = Config.INSTANCE.signalingServiceUrl.value();
-            stunRaw = Config.INSTANCE.stunServers.value();
             timeoutMs = Config.INSTANCE.backendRequestTimeoutMs.value();
             maxRetries = Config.INSTANCE.backendMaxRetries.value();
         } catch (Throwable ignored) {}
-
-        if (inviteUrl == null || inviteUrl.isBlank()) {
-            setStatus("Short codes aren't available. Ask for the full code.", 0xFF5555);
-            return;
-        }
-
+        final String url = inviteUrl;
+        final int timeout = timeoutMs;
+        final int retries = maxRetries;
         setBusy(true);
-        setStatus("Looking up code " + shortCode + "...", 0x55FFFF);
-        final String fInviteUrl = inviteUrl;
-        final String fSignalingUrl = signalingUrl;
-        final String[] fStunServers = HolePunchCoordinator.toStunServerStrings(stunRaw);
-        final int fTimeout = timeoutMs;
-        final int fRetries = maxRetries;
-
+        setStatus(Mirror.translatedString("text.e4all_minecraft.servers.join.status.lookingUp", shortCode), 0x55FFFF);
         CompletableFuture.runAsync(() -> {
             try {
-                BackendClients.InviteCodeClient inviteClient = new BackendClients.InviteCodeClient(fInviteUrl, fTimeout, fRetries);
-                BackendClients.ResolvedInvite resolvedInvite = inviteClient.resolveInviteRecord(shortCode);
+                BackendClients.InviteCodeClient client = new BackendClients.InviteCodeClient(url, timeout, retries);
+                BackendClients.ResolvedInvite resolvedInvite = client.resolveInviteRecord(shortCode);
+                GuestServerStore.Entry entry = GuestServerStore.add(localName, shortCode);
+                entry.shortCode = true;
+                entry.code = shortCode;
+                applyResolvedMetadata(client, entry, resolvedInvite, shortCode);
+                GuestServerStore.update(entry);
+
+                if (!resolvedInvite.usable()) {
+                    if (closed.get()) return;
+                    if (mode == Mode.ADD_SERVER) {
+                        Minecraft.getInstance().execute(() -> ScreenWidgetHelper.setScreen(parent));
+                    } else {
+                        String msg = resolvedInvite.offline()
+                                ? Mirror.translatedString("text.e4all_minecraft.servers.join.status.reservedOffline")
+                                : Mirror.translatedString("text.e4all_minecraft.servers.join.status.notActive");
+                        Minecraft.getInstance().execute(() -> {
+                            if (closed.get()) return;
+                            setBusy(false);
+                            setStatus(msg, 0xFFAA00);
+                        });
+                    }
+                    return;
+                }
                 ConnectionCode.Parsed resolved = ConnectionCode.parse(resolvedInvite.invite());
                 if (resolved.kind() != ConnectionCode.Kind.LONG_DIRECT || resolved.irohTicket() == null) {
-                    throw new IllegalStateException("Couldn't read that invite code.");
+                    throw new IllegalStateException(
+                            Mirror.translatedString("text.e4all_minecraft.servers.join.error.resolveFailed"));
                 }
-
-                if (resolvedInvite.sessionId() != null && fSignalingUrl != null && !fSignalingUrl.isBlank()) {
-                    try {
-                        setStatus("Connecting to host...", 0x55FFFF);
-                        Endpoint endpoint = null;
-                        try {
-                            endpoint = DialtoneAmbientSession.INSTANCE.getOrStart();
-                        } catch (Throwable epErr) {
-                            E4allClient.LOGGER.debug("e4all: could not pre-start Dialtone endpoint for hole punching: {}", epErr.getMessage());
-                        }
-                        BackendClients.SignalingClient sigClient = new BackendClients.SignalingClient(fSignalingUrl, fTimeout, fRetries);
-                        HolePunchCoordinator.prepareGuestJoin(sigClient, resolvedInvite.sessionId(), resolved.irohTicket(), endpoint, fStunServers);
-                    } catch (Throwable sigErr) {
-                        E4allClient.LOGGER.warn("e4all: P2P-Signaling unavailable ({}); continuing with resolved direct ticket.",
-                                sigErr.getMessage());
-                    }
-                }
-
                 if (closed.get()) return;
-                final String targetTicket = resolved.irohTicket();
+
+                if (mode == Mode.ADD_SERVER) {
+                    Minecraft.getInstance().execute(() -> ScreenWidgetHelper.setScreen(parent));
+                    return;
+                }
+                String ticket = resolved.irohTicket();
+                if (!resolved.candidates().isEmpty()) {
+                    ConnectionDiagnostics.recordHostCandidates(ticket, resolved.candidates());
+                }
+                boolean needsPassword = resolvedInvite.metadata().passwordRequired() || resolved.passwordRequired();
+                String sessionId = resolvedInvite.sessionId();
+                String displayName = entry.displayName();
+                String motd = entry.motd;
+                String statusLabel = entry.lastStatus;
                 Minecraft.getInstance().execute(() -> {
                     if (closed.get()) return;
-                    setStatus("Found! Connecting...", 0x55FF55);
-                    launchConnect("v1_" + targetTicket);
+                    if (needsPassword) {
+                        ScreenWidgetHelper.setScreen(new ServerPasswordScreen(
+                                parent, ticket, sessionId, displayName, shortCode, motd, statusLabel));
+                    } else {
+                        startConnect(ticket, displayName, sessionId);
+                    }
                 });
             } catch (Throwable t) {
                 if (closed.get()) return;
                 String msg = t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName();
                 Minecraft.getInstance().execute(() -> {
+                    if (closed.get()) return;
                     setBusy(false);
-                    setStatus("Couldn't join: " + msg, 0xFF5555);
+                    setStatus(Mirror.translatedString("text.e4all_minecraft.servers.join.error.resolveFailed", msg), 0xFF5555);
                 });
             }
         });
     }
 
-    private void launchConnect(String connectHost) {
-        try {
-            String host = connectHost.endsWith(".e4all") ? connectHost : connectHost + ".e4all";
-            ConnectionCode.Parsed parsed = ConnectionCode.parse(host);
-            String ticket = (parsed.kind() == ConnectionCode.Kind.LONG_DIRECT
-                    && parsed.irohTicket() != null && !parsed.irohTicket().isBlank())
-                    ? parsed.irohTicket()
-                    : null;
-            // short placeholder host so IDN.toASCII doesn't choke on long tickets
-            ServerAddress address = ServerAddress.parseString(ticket != null ? "e4all.local" : host);
-            if (ticket != null) {
-                ((TicketSmuggler) (Object) address).e4mc$setSmuggledTicket(ticket);
-            }
-            ServerData data = createServerData("e4all Join", host);
-            this.connectLaunched = true;
-            setBusy(false);
-            setStatus(DEFAULT_STATUS, 0xCCCCCC);
-            invokeStartConnecting(this, Minecraft.getInstance(), address, data);
-        } catch (Throwable t) {
-            this.connectLaunched = false;
-            setBusy(false);
-            setStatus("Couldn't connect: " + t.getMessage(), 0xFF5555);
-        }
-    }
-
-    private static ServerData createServerData(String name, String host) throws Exception {
-        try {
-            Class<?> typeClass = Class.forName("net.minecraft.client.multiplayer.ServerData$Type");
-            @SuppressWarnings({"unchecked", "rawtypes"})
-            Object otherType = Enum.valueOf((Class<Enum>) typeClass, "OTHER");
-            return ServerData.class.getConstructor(String.class, String.class, typeClass)
-                    .newInstance(name, host, otherType);
-        } catch (ClassNotFoundException | NoSuchMethodException ignored) {
-            return ServerData.class.getConstructor(String.class, String.class, boolean.class)
-                    .newInstance(name, host, false);
-        }
-    }
-
-    private static void invokeStartConnecting(Screen parent, Minecraft mc, ServerAddress address, ServerData data) throws Exception {
-        // 26.4+
-        try {
-            Class<?> transferStateCls = Class.forName("net.minecraft.client.multiplayer.TransferState");
-            ConnectScreen.class.getMethod("startConnecting", Screen.class, Minecraft.class, ServerAddress.class, ServerData.class, boolean.class, transferStateCls)
-                    .invoke(null, parent, mc, address, data, false, null);
-            return;
-        } catch (ClassNotFoundException | NoSuchMethodException ignored) {
-        }
-        // 1.20.x - 1.21.x
-        try {
-            ConnectScreen.startConnecting(parent, mc, address, data, false);
-            return;
-        } catch (NoSuchMethodError ignored) {
-        }
-        // older MC
-        ConnectScreen.class.getMethod("startConnecting", Screen.class, Minecraft.class, ServerAddress.class, ServerData.class)
-                .invoke(null, parent, mc, address, data);
+    public static void applyResolvedMetadata(
+            BackendClients.InviteCodeClient client,
+            GuestServerStore.Entry entry,
+            BackendClients.ResolvedInvite resolvedInvite,
+            String shortCode
+    ) {
+        BackendClients.ServerMetadata meta = resolvedInvite.metadata();
+        entry.motd = meta == null ? "" : (meta.motd() == null ? "" : meta.motd());
+        entry.protocolVersion = meta == null ? "" : (meta.protocolVersion() == null ? "" : meta.protocolVersion());
+        entry.passwordRequired = meta != null && meta.passwordRequired();
+        entry.expiresAtMs = resolvedInvite.expiresAtMs() > 0 ? resolvedInvite.expiresAtMs() : entry.expiresAtMs;
+        entry.mode = resolvedInvite.mode() == null ? "session" : resolvedInvite.mode();
+        entry.lastCheckedAtMs = System.currentTimeMillis();
+        entry.lastStatus = resolvedInvite.usable() ? "active" : "offline";
+        entry.lastError = resolvedInvite.usable() ? null
+                : Mirror.translatedString(resolvedInvite.offline()
+                        ? "text.e4all_minecraft.servers.browser.statusLabel.offline"
+                        : "text.e4all_minecraft.servers.browser.error.inviteNotActive");
     }
 
     private void setBusy(boolean busy) {
         this.isBusy = busy;
-        if (this.joinButton != null) this.joinButton.active = !busy;
-        if (this.pasteShortButton != null) this.pasteShortButton.active = !busy;
-        if (this.pasteLongButton != null) this.pasteLongButton.active = !busy;
+        if (this.actionButton != null) this.actionButton.active = !busy;
+        if (this.codeInput != null) this.codeInput.setEditable(!busy);
+        if (this.nameInput != null) this.nameInput.setEditable(!busy);
         updateStatusWidget();
     }
 
@@ -309,7 +343,11 @@ public class E4allJoinScreen extends Screen {
 
     private void updateStatusWidget() {
         if (this.statusWidget != null) {
-            this.statusWidget.setMessage(statusComponent());
+            Component comp = statusComponent();
+            this.statusWidget.setMessage(comp);
+            int w = Math.min(this.font.width(comp), this.width);
+            this.statusWidget.setWidth(w);
+            this.statusWidget.setX(Math.max(0, (this.width - w) / 2));
         }
     }
 
@@ -345,7 +383,17 @@ public class E4allJoinScreen extends Screen {
     }
 
     @Override
+    public void removed() {
+        this.closed.set(true);
+        super.removed();
+    }
+
+    @Override
     public void onClose() {
+        GuestJoinController controller = this.joinController;
+        if (controller != null && !controller.isTerminal()) {
+            controller.cancel();
+        }
         this.closed.set(true);
         ScreenWidgetHelper.setScreen(this.parent);
     }

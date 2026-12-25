@@ -1,4 +1,4 @@
-name = "e4all-p2p-signaling-worker"
+name = "e4all-signaling-v2"
 main = "src/index.js"
 compatibility_date = "2024-12-01"
 

@@ -107,38 +107,72 @@ public final class Mirror {
         return component == null ? "" : component.getString();
     }
 
+    public static String translatedString(String key, Object... args) {
+        try {
+            return getString(translatable(key, args));
+        } catch (Throwable ignored) {
+            return key == null ? "" : key;
+        }
+    }
+
+    public static String translatedStringOrDefault(String key, String fallback, Object... args) {
+        try {
+            String resolved = translatedString(key, args);
+            if (resolved != null && !resolved.isBlank() && !resolved.equals(key)) {
+                return resolved;
+            }
+        } catch (Throwable ignored) {}
+        if (fallback == null) return "";
+        if (args == null || args.length == 0) return fallback;
+        try {
+            return String.format(java.util.Locale.ROOT, fallback, args);
+        } catch (Throwable ignored) {
+            return fallback;
+        }
+    }
+
 
     public static ClickEvent runCommand(String command) {
         if (command == null) return null;
         try {
-            return new ClickEvent(ClickEvent.Action.RUN_COMMAND, command);
-        } catch (Throwable t) {
-            return createModernClickEvent("RunCommand", command);
+            if (!ClickEvent.class.isInterface()) {
+                return new ClickEvent(ClickEvent.Action.RUN_COMMAND, command);
+            }
+        } catch (Throwable ignored) {
         }
+        return createModernClickEvent("RunCommand", command);
     }
 
     public static ClickEvent copyToClipboard(String text) {
         if (text == null) return null;
         try {
-            return new ClickEvent(ClickEvent.Action.COPY_TO_CLIPBOARD, text);
-        } catch (Throwable t) {
-            return createModernClickEvent("CopyToClipboard", text);
+            if (!ClickEvent.class.isInterface()) {
+                return new ClickEvent(ClickEvent.Action.COPY_TO_CLIPBOARD, text);
+            }
+        } catch (Throwable ignored) {
         }
+        return createModernClickEvent("CopyToClipboard", text);
     }
 
     public static ClickEvent openUrlEvent(String url) {
         if (url == null) return null;
         try {
-            return new ClickEvent(ClickEvent.Action.OPEN_URL, url);
-        } catch (Throwable t) {
-            return createModernClickEvent("OpenUrl", url);
+            if (!ClickEvent.class.isInterface()) {
+                return new ClickEvent(ClickEvent.Action.OPEN_URL, url);
+            }
+        } catch (Throwable ignored) {
         }
+        return createModernClickEvent("OpenUrl", url);
     }
 
     private static ClickEvent createModernClickEvent(String name, String value) {
         try {
             for (Class<?> nested : ClickEvent.class.getDeclaredClasses()) {
-                if (nested.getSimpleName().equalsIgnoreCase(name)) {
+                String simpleName = nested.getSimpleName();
+                if (simpleName.equalsIgnoreCase(name)
+                        || ("CopyToClipboard".equals(name) && "class_10606".equals(simpleName))
+                        || ("RunCommand".equals(name) && "class_10609".equals(simpleName))
+                        || ("OpenUrl".equals(name) && "class_10608".equals(simpleName))) {
                     try {
                         return (ClickEvent) nested.getConstructor(String.class).newInstance(value);
                     } catch (NoSuchMethodException ignored) {}
@@ -195,7 +229,7 @@ public final class Mirror {
 
     public static ArgumentType<?> playerArgument() {
         try {
-            // Widen to Object first so javac emits checkcast ArgumentType (EntityArgument no longer implements ArgumentType in 26.4+).
+            // widen to Object first, EntityArgument stopped implementing ArgumentType in 26.4+
             Object arg = EntityArgument.player();
             return (ArgumentType<?>) arg;
         } catch (NoSuchMethodError e) {
@@ -579,19 +613,13 @@ public final class Mirror {
             return false;
         }
         if (isSingleplayerOwnerIdentity(server, maybeProfile)) return true;
-        // Legacy heuristic: with only the host online, a login profile is almost certainly theirs.
-        // Login gating must NOT use this, or guests bypass the whitelist while the host is alone.
+        // don't use this for login gating or guests bypass whitelist while host is alone
         try {
             if (server.getPlayerList() != null && server.getPlayerList().getPlayerCount() <= 1) return true;
         } catch (Throwable ignored) {}
         return false;
     }
 
-    /**
-     * Identity-only host check, safe for login gating: a remote guest is never mistaken for the
-     * host just because the host is the only player currently in the world. Handles GameProfile
-     * (1.18-26.2) and NameAndId (26.3+) without compile-time coupling to either type.
-     */
     public static boolean isStrictSingleplayerOwner(MinecraftServer server, Object maybeProfile) {
         if (server == null || maybeProfile == null || server.isDedicatedServer()) return false;
         if (maybeProfile instanceof ServerPlayer sp && isRemotePlayerConnection(sp)) return false;
@@ -619,7 +647,6 @@ public final class Mirror {
             }
         } catch (Throwable ignored) {}
 
-        // The profile the integrated server was created with (GameProfile on all supported versions).
         try {
             Object singleplayerProfile = getSingleplayerProfile(server);
             UUID ownerId = getProfileId(singleplayerProfile);
@@ -628,7 +655,6 @@ public final class Mirror {
             if (targetName != null && ownerName != null && targetName.equalsIgnoreCase(ownerName)) return true;
         } catch (Throwable ignored) {}
 
-        // MinecraftServer.isSingleplayerOwner(GameProfile) on older versions, (NameAndId) on 26.3+.
         try {
             for (Method m : server.getClass().getMethods()) {
                 if (!m.getName().equals("isSingleplayerOwner") || m.getParameterCount() != 1) continue;
@@ -678,9 +704,6 @@ public final class Mirror {
         return null;
     }
 
-    /**
-     * Resolves an entity's UUID safely across 1.18.2 (SRG m_142081_) and 1.19+ (SRG m_20148_).
-     */
     public static UUID getEntityUuid(net.minecraft.world.entity.Entity entity) {
         if (entity == null) return null;
         try {
@@ -710,9 +733,6 @@ public final class Mirror {
         return null;
     }
 
-    /**
-     * Resolves the local client user's profile UUID safely across 1.18.2 (User.getGameProfile) and 1.19+ (User.getProfileId).
-     */
     public static UUID getClientUserUuid() {
         try {
             Minecraft mc = (Minecraft) getMinecraft();
@@ -813,7 +833,6 @@ public final class Mirror {
             try {
                 return listener.getConnection();
             } catch (NoSuchMethodError ignored) {
-                // ClientPacketListener.getConnection() was added in 1.19.4; read the Connection field on 1.18-1.19.3
                 return link.e4all.voice.VoiceControl.getConnectionFromListener(listener);
             }
         } catch (Throwable ignored) {}
@@ -1052,10 +1071,6 @@ public final class Mirror {
         return false;
     }
 
-    /**
-     * Handles async UUID Fixer resolution on 1.18 - 1.20.1 where handleHello sets
-     * State.READY_TO_ACCEPT instead of calling startClientVerification.
-     */
     public static void resolveLegacyModernLoginTail(
             Object loginListener,
             MinecraftServer server,

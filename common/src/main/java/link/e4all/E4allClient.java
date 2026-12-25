@@ -54,9 +54,31 @@ public class E4allClient {
         DesktopNatives.prepare();
         VoiceControlPayload.registerFabric();
         Config.INSTANCE.id();
+        migrateRetiredInviteCodeUrl();
+        migrateRetiredSignalingUrl();
 
         if (AndroidDetector.isAndroid()) {
             LOGGER.info("e4all: Android detected ({}); verifying native libraries in the background.", AndroidDetector.detect().reason());
+        }
+    }
+
+    private static void migrateRetiredInviteCodeUrl() {
+        String configured = Config.INSTANCE.inviteCodeServiceUrl.value();
+        if (configured == null) return;
+        String normalized = configured.trim().replaceAll("/+$", "");
+        if (normalized.equalsIgnoreCase("https://invite.e4all.link")) {
+            Config.INSTANCE.inviteCodeServiceUrl.setValue(Config.DEFAULT_INVITE_CODE_SERVICE_URL, true);
+            LOGGER.info("e4all: updated the retired invite-code URL to the current service endpoint");
+        }
+    }
+
+    private static void migrateRetiredSignalingUrl() {
+        String configured = Config.INSTANCE.signalingServiceUrl.value();
+        if (configured == null) return;
+        String normalized = configured.trim().replaceAll("/+$", "");
+        if (normalized.equalsIgnoreCase("https://e4all-p2p-signaling-worker.e4all.workers.dev")) {
+            Config.INSTANCE.signalingServiceUrl.setValue(Config.DEFAULT_SIGNALING_SERVICE_URL, true);
+            LOGGER.info("e4all: updated the retired signaling URL to the current service endpoint");
         }
     }
 
@@ -92,6 +114,40 @@ public class E4allClient {
                                 Mirror.sendFailureToSource(ctx.getSource(), Mirror.translatable("text.e4all_minecraft.serverAlreadyClosed"));
                             }
                             return 1;
+                        }))
+                        .then(Commands.literal("invite").requires(manageReq).executes(ctx -> {
+                            if (!requireManage(ctx.getSource())) return 0;
+                            QuiclimeSession session = SessionManager.current();
+                            if (session == null) {
+                                Mirror.sendFailureToSource(ctx.getSource(),
+                                        Mirror.translatable("text.e4all_minecraft.shortInvite.noActiveSession"));
+                                return 0;
+                            }
+                            QuiclimeSession.ShortInviteRequestResult result = session.requestShortInviteAsync();
+                            switch (result) {
+                                case STARTED:
+                                    Mirror.sendSuccessToSource(ctx.getSource(),
+                                            Mirror.translatable("text.e4all_minecraft.shortInvite.generating"));
+                                    return 1;
+                                case ALREADY_EXISTS:
+                                    return 1;
+                                case IN_PROGRESS:
+                                    Mirror.sendFailureToSource(ctx.getSource(),
+                                            Mirror.translatable("text.e4all_minecraft.shortInvite.inProgress"));
+                                    return 0;
+                                case NOT_READY:
+                                    Mirror.sendFailureToSource(ctx.getSource(),
+                                            Mirror.translatable("text.e4all_minecraft.shortInvite.notReady"));
+                                    return 0;
+                                case NOT_CONFIGURED:
+                                    Mirror.sendFailureToSource(ctx.getSource(),
+                                            Mirror.translatable("text.e4all_minecraft.shortInvite.unavailable"));
+                                    return 0;
+                                default:
+                                    Mirror.sendFailureToSource(ctx.getSource(),
+                                            Mirror.translatable("text.e4all_minecraft.shortInvite.noActiveSession"));
+                                    return 0;
+                            }
                         }))
                         .then(Commands.literal("doctor").requires(manageReq).executes(ctx -> {
                             if (!requireManage(ctx.getSource())) return 0;

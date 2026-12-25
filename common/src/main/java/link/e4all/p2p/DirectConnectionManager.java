@@ -88,8 +88,8 @@ public final class DirectConnectionManager {
         List<DirectCandidate> candidates = filterAndSort(rawCandidates, nowMs);
         if (candidates.isEmpty()) {
             String msg = (rawCandidates == null || rawCandidates.isEmpty())
-                    ? "No direct connection candidates available (relays are disabled)."
-                    : "All direct connection candidates are stale or expired (relays are disabled). Ask the host for a fresh code.";
+                    ? "Couldn't find an address for the host (relays are disabled). Ask the host for a new invite code."
+                    : "This invite code is stale or expired (relays are disabled). Ask the host for a fresh code.";
             overall.completeExceptionally(new DirectConnectionException(msg, List.of()));
             return overall;
         }
@@ -121,10 +121,12 @@ public final class DirectConnectionManager {
                 for (DirectCandidate c : toDial) {
                     activeKeys.remove(candidateKey(c));
                 }
+                List<String> errorSnapshot = new ArrayList<>(errors);
+                ConnectionDiagnostics.Diagnosis diagnosis =
+                        ConnectionDiagnostics.diagnoseForCandidates(toDial, true, errorSnapshot);
                 overall.completeExceptionally(new DirectConnectionException(
-                        "Direct P2P connection timed out after " + effectiveTimeout
-                                + " ms (relays are disabled). Check IPv6, UDP firewall rules, CGNAT, or port forwarding.",
-                        new ArrayList<>(errors)));
+                        "Timed out after " + effectiveTimeout + " ms (relays are disabled). " + diagnosis.message(),
+                        errorSnapshot));
             }
         }, effectiveTimeout, TimeUnit.MILLISECONDS);
 
@@ -162,10 +164,12 @@ public final class DirectConnectionManager {
                 errors.add(candidate.formatCompact() + ": " + detail);
                 if (remaining.decrementAndGet() == 0 && won.compareAndSet(false, true)) {
                     timeoutTask.cancel(false);
+                    List<String> errorSnapshot = new ArrayList<>(errors);
+                    ConnectionDiagnostics.Diagnosis diagnosis =
+                            ConnectionDiagnostics.diagnoseForCandidates(toDial, false, errorSnapshot);
                     overall.completeExceptionally(new DirectConnectionException(
-                            "Direct P2P connection failed across all " + toDial.size()
-                                    + " candidate(s) (relays are disabled). Possible causes: CGNAT, symmetric NAT, or blocked UDP.",
-                            new ArrayList<>(errors)));
+                            "Tried " + toDial.size() + " address(es) (relays are disabled). " + diagnosis.message(),
+                            errorSnapshot));
                 }
             });
         }

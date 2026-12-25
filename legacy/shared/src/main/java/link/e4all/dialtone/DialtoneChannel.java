@@ -174,6 +174,9 @@ public class DialtoneChannel extends AbstractChannel {
                         close();
                     } else {
                         pipeline().fireExceptionCaught(t);
+                        if (isActive() && config().isAutoRead()) {
+                            doBeginRead();
+                        }
                     }
                 }
             });
@@ -272,10 +275,7 @@ public class DialtoneChannel extends AbstractChannel {
                             doWriteNext(in);
                         })
                 ).exceptionally(t -> {
-                    eventLoop().execute(() -> {
-                        in.remove(t);
-                        writeInFlight.set(false);
-                    });
+                    eventLoop().execute(() -> writeFailed(in, t));
                     return null;
                 });
             } else {
@@ -287,16 +287,19 @@ public class DialtoneChannel extends AbstractChannel {
                             doWriteNext(in);
                         })
                 ).exceptionally(t -> {
-                    eventLoop().execute(() -> {
-                        in.remove(t);
-                        writeInFlight.set(false);
-                    });
+                    eventLoop().execute(() -> writeFailed(in, t));
                     return null;
                 });
             }
         } catch (Throwable e) {
-            in.remove(e);
-            writeInFlight.set(false);
+            writeFailed(in, e);
+        }
+    }
+
+    private void finishWriteCycle() {
+        writeInFlight.set(false);
+        if (writePending.compareAndSet(true, false) && !closed) {
+            eventLoop().execute(() -> unsafe().flush());
         }
     }
 
@@ -333,7 +336,7 @@ public class DialtoneChannel extends AbstractChannel {
 
         final Stream currentStream = this.stream;
         if (currentStream == null || closed) {
-            writeFailed(new ClosedChannelException());
+            writeFailed(in, new ClosedChannelException());
             return true;
         }
 
@@ -345,17 +348,20 @@ public class DialtoneChannel extends AbstractChannel {
                         doWriteNext(in);
                     })
             ).exceptionally(t -> {
-                eventLoop().execute(() -> writeFailed(t));
+                eventLoop().execute(() -> writeFailed(in, t));
                 return null;
             });
         } catch (Throwable e) {
-            writeFailed(e);
+            writeFailed(in, e);
         }
         return true;
     }
 
-    private void writeFailed(Throwable t) {
-        writeInFlight.set(false);
+    private void writeFailed(ChannelOutboundBuffer in, Throwable t) {
+        if (in != null) {
+            in.remove(t);
+        }
+        finishWriteCycle();
         if (!closed) {
             if (isConnectionLost(t)) {
                 close();
@@ -398,6 +404,18 @@ public class DialtoneChannel extends AbstractChannel {
         return METADATA;
     }
 
+    private static void setPromiseSuccess(ChannelPromise promise) {
+        if (promise != null) {
+            promise.trySuccess();
+        }
+    }
+
+    private static void setPromiseFailure(ChannelPromise promise, Throwable cause) {
+        if (promise != null) {
+            promise.tryFailure(cause);
+        }
+    }
+
     private class DialtoneUnsafe extends AbstractUnsafe {
         @Override
         public void connect(SocketAddress remoteAddress, SocketAddress localAddress, final ChannelPromise promise) {
@@ -422,14 +440,14 @@ public class DialtoneChannel extends AbstractChannel {
                 endpoint = connectEndpoint;
                 String[] extraPeerAddrs = DialtoneAddress.VOICE_ALPN.equals(dialtoneAddress.alpn)
                         ? link.e4all.voice.ClientVoiceNegotiator.consumePendingHostAddrs(dialtoneAddress.actualAddress)
-                        : new String[0];
+                        : link.e4all.p2p.LegacyHolePunchCoordinator.consumePendingHostAddrs(dialtoneAddress.actualAddress);
                 connectEndpoint
                         .connectWithCandidates(dialtoneAddress.actualAddress, extraPeerAddrs, dialtoneAddress.alpn.getBytes(StandardCharsets.UTF_8))
                         .thenAccept(conn -> {
                             if (closed) {
                                 discardLateConnection(conn);
                                 connectPromise = null;
-                                safeSetFailure(promise, new ClosedChannelException());
+                                setPromiseFailure(promise, new ClosedChannelException());
                                 return;
                             }
                             connection = conn;
@@ -441,7 +459,7 @@ public class DialtoneChannel extends AbstractChannel {
                                     }
                                     discardLateConnection(conn);
                                     connectPromise = null;
-                                    safeSetFailure(promise, new ClosedChannelException());
+                                    setPromiseFailure(promise, new ClosedChannelException());
                                     return;
                                 }
                                 stream = bidi;
@@ -453,26 +471,30 @@ public class DialtoneChannel extends AbstractChannel {
                                         }
                                         discardLateConnection(conn);
                                         connectPromise = null;
-                                        safeSetFailure(promise, new ClosedChannelException());
+                                        setPromiseFailure(promise, new ClosedChannelException());
                                         return;
                                     }
                                     connectPromise = null;
                                     pipeline().fireChannelActive();
-                                    safeSetSuccess(promise);
+                                    setPromiseSuccess(promise);
                                 });
                             }).exceptionally(t -> {
                                 connectPromise = null;
-                                eventLoop().execute(() -> safeSetFailure(promise, t));
+                                if (!closed && !promise.isDone()) {
+                                    eventLoop().execute(() -> setPromiseFailure(promise, t));
+                                }
                                 return null;
                             });
                         }).exceptionally(t -> {
                             connectPromise = null;
-                            eventLoop().execute(() -> safeSetFailure(promise, t));
+                            if (!closed && !promise.isDone()) {
+                                eventLoop().execute(() -> setPromiseFailure(promise, t));
+                            }
                             return null;
                         });
             } catch (Throwable t) {
                 connectPromise = null;
-                safeSetFailure(promise, t);
+                setPromiseFailure(promise, t);
             }
         }
     }

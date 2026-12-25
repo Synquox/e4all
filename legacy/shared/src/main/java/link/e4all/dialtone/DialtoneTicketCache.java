@@ -15,10 +15,12 @@ public final class DialtoneTicketCache {
 
     public static final class Lookup {
         public final String ticket;
+        public final String sessionId;
         public final boolean noTicket;
 
-        Lookup(String ticket) {
+        Lookup(String ticket, String sessionId) {
             this.ticket = ticket;
+            this.sessionId = sessionId;
             this.noTicket = ticket == null;
         }
 
@@ -39,18 +41,22 @@ public final class DialtoneTicketCache {
             ENTRIES.remove(host, entry);
             return null;
         }
-        return new Lookup(entry.ticket);
+        return new Lookup(entry.ticket, entry.sessionId);
     }
 
     public static void putTicket(String host, String ticket) {
-        put(host, ticket);
+        put(host, ticket, null);
+    }
+
+    public static void putTicket(String host, String ticket, String sessionId) {
+        put(host, ticket, sessionId);
     }
 
     public static void putNoTicket(String host) {
-        put(host, null);
+        put(host, null, null);
     }
 
-    private static void put(String host, String ticket) {
+    private static void put(String host, String ticket, String sessionId) {
         if (host == null) {
             return;
         }
@@ -63,15 +69,17 @@ public final class DialtoneTicketCache {
                 }
             }
         }
-        ENTRIES.put(host, new Entry(ticket, System.currentTimeMillis()));
+        ENTRIES.put(host, new Entry(ticket, sessionId, System.currentTimeMillis()));
     }
 
     private static final class Entry {
         final String ticket;
+        final String sessionId;
         final long atMs;
 
-        Entry(String ticket, long atMs) {
+        Entry(String ticket, String sessionId, long atMs) {
             this.ticket = ticket;
+            this.sessionId = sessionId;
             this.atMs = atMs;
         }
     }

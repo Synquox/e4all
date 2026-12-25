@@ -171,12 +171,12 @@ public abstract class ConnectionMixin extends SimpleChannelInboundHandler<Packet
                     new UnsupportedOperationException("e4all P2P native library failed to load: " + err));
         }
 
-        E4mcClient.LOGGER.info("e4all: Dialtone ticket found; attempting direct game connection");
-        ChannelFuture directFuture = instance.connect(new DialtoneAddress(pending.ticket));
+        E4mcClient.LOGGER.info("e4all: Dialtone ticket found; attempting Direct First game connection");
         if (!pending.hasRelayFallback) {
-            return DialtoneConnectHelper.withDirectOnlyTimeout(directFuture);
+            return DialtoneConnectHelper.connectDirectFirst(instance, pending, link.e4mc.Config.INSTANCE.toP2PConfig());
         }
 
+        ChannelFuture directFuture = instance.connect(new DialtoneAddress(pending.ticket));
         return DialtoneConnectHelper.withRelayFallback(
                 directFuture,
                 new InetSocketAddress(inetHost, inetPort),

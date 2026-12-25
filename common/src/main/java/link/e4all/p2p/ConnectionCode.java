@@ -26,8 +26,21 @@ public final class ConnectionCode {
             String shortCode,
             List<DirectCandidate> candidates,
             long createdAtMs,
-            String errorMessage
+            String errorMessage,
+            boolean passwordRequired
     ) {
+        public Parsed(
+                Kind kind,
+                String rawInput,
+                String irohTicket,
+                String shortCode,
+                List<DirectCandidate> candidates,
+                long createdAtMs,
+                String errorMessage
+        ) {
+            this(kind, rawInput, irohTicket, shortCode, candidates, createdAtMs, errorMessage, false);
+        }
+
         public boolean isValid() {
             return kind != Kind.INVALID && errorMessage == null;
         }
@@ -49,6 +62,15 @@ public final class ConnectionCode {
     }
 
     public static String encodeLongCode(String rawIrohTicket, List<DirectCandidate> directCandidates, long createdAtMs) {
+        return encodeLongCode(rawIrohTicket, directCandidates, createdAtMs, false);
+    }
+
+    public static String encodeLongCode(
+            String rawIrohTicket,
+            List<DirectCandidate> directCandidates,
+            long createdAtMs,
+            boolean passwordRequired
+    ) {
         if (rawIrohTicket == null || rawIrohTicket.isBlank()) {
             throw new IllegalArgumentException("iroh ticket must not be blank");
         }
@@ -60,14 +82,20 @@ public final class ConnectionCode {
         if (hash >= 0) {
             ticket = ticket.substring(0, hash);
         }
-        if (directCandidates == null || directCandidates.isEmpty()) {
+        boolean hasCandidates = directCandidates != null && !directCandidates.isEmpty();
+        if (!hasCandidates && !passwordRequired) {
             return PREFIX_V1 + ticket;
         }
         StringBuilder meta = new StringBuilder();
         meta.append("t=").append(createdAtMs > 0 ? createdAtMs : System.currentTimeMillis());
-        for (DirectCandidate c : directCandidates) {
-            if (c.isTicket()) continue;
-            meta.append(";c=").append(c.type().name()).append('|').append(c.host()).append('|').append(c.port());
+        if (passwordRequired) {
+            meta.append(";p=1");
+        }
+        if (hasCandidates) {
+            for (DirectCandidate c : directCandidates) {
+                if (c.isTicket()) continue;
+                meta.append(";c=").append(c.type().name()).append('|').append(c.host()).append('|').append(c.port());
+            }
         }
         String encoded = Base64.getUrlEncoder().withoutPadding()
                 .encodeToString(meta.toString().getBytes(StandardCharsets.UTF_8));
@@ -108,6 +136,7 @@ public final class ConnectionCode {
             }
             List<DirectCandidate> candidates = new ArrayList<>();
             long createdAtMs = 0L;
+            boolean passwordRequired = false;
             if (metaPart != null && !metaPart.isEmpty()) {
                 try {
                     String decoded = new String(Base64.getUrlDecoder().decode(metaPart), StandardCharsets.UTF_8);
@@ -115,6 +144,8 @@ public final class ConnectionCode {
                     for (String part : parts) {
                         if (part.startsWith("t=")) {
                             createdAtMs = Long.parseLong(part.substring(2));
+                        } else if (part.equals("p=1")) {
+                            passwordRequired = true;
                         } else if (part.startsWith("c=")) {
                             String[] fields = part.substring(2).split("\\|", 3);
                             if (fields.length == 3) {
@@ -136,10 +167,10 @@ public final class ConnectionCode {
                 return new Parsed(Kind.LONG_DIRECT, input, ticket, null,
                         Collections.unmodifiableList(candidates), createdAtMs,
                         "Long connection code appears stale (older than " + (maxAgeMs / 60_000L)
-                                + " minutes). Ask the host for a fresh share code.");
+                                + " minutes). Ask the host for a fresh share code.", passwordRequired);
             }
             return new Parsed(Kind.LONG_DIRECT, input, ticket, null,
-                    Collections.unmodifiableList(candidates), createdAtMs, null);
+                    Collections.unmodifiableList(candidates), createdAtMs, null, passwordRequired);
         }
 
         String shortCode = normalizeShortCode(trimmed);

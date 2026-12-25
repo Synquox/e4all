@@ -7,10 +7,14 @@ public final class HostedWorldChatBox {
     private HostedWorldChatBox() {}
 
     public static Component create(String domain, int port, boolean offline, boolean hide) {
-        return create(domain, port, offline, false, hide);
+        return create(domain, port, offline, false, hide, false);
     }
 
     public static Component create(String domain, int port, boolean offline, boolean uuidFixer, boolean hide) {
+        return create(domain, port, offline, uuidFixer, hide, false);
+    }
+
+    public static Component create(String domain, int port, boolean offline, boolean uuidFixer, boolean hide, boolean offerShortInvite) {
         String cleanDomain = domain != null ? domain : "localhost";
         boolean isLongInvite = cleanDomain.startsWith("v1_");
         Component displayDomain = hide
@@ -63,6 +67,18 @@ public final class HostedWorldChatBox {
                             ? "text.e4all_minecraft.chatbox.offlineNoticeUuidFix"
                             : "text.e4all_minecraft.chatbox.offlineNotice"),
                     ChatFormatting.YELLOW, null, null, null));
+        }
+
+        if (offerShortInvite) {
+            Component shortInvitePrompt = Mirror.style(
+                    Mirror.translatable("text.e4all_minecraft.shortInvite.prompt"),
+                    ChatFormatting.AQUA,
+                    Boolean.TRUE,
+                    Mirror.runCommand("/e4all invite"),
+                    Mirror.showText(Mirror.translatable("text.e4all_minecraft.shortInvite.promptHover"))
+            );
+            msg = Mirror.append(msg, Mirror.literal("\n"));
+            msg = Mirror.append(msg, shortInvitePrompt);
         }
 
         return msg;

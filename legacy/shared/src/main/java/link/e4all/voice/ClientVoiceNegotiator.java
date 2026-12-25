@@ -57,8 +57,8 @@ public final class ClientVoiceNegotiator {
     private static final int MAX_AUTO_RECONNECTS = 2;
     private static final long AUTO_RECONNECT_DELAY_MS = 3000L;
     private static final int VOICE_STUN_TIMEOUT_MS = 1500;
-    private static final int VOICE_PUNCH_DURATION_MS = 3500;
-    private static final int VOICE_PUNCH_INTERVAL_MS = 40;
+    private static final int VOICE_PUNCH_DURATION_MS = 8000;
+    private static final int VOICE_PUNCH_INTERVAL_MS = 50;
     private static final int VOICE_PUNCH_DELAY_MS = 150;
 
     private static final class PendingVoicePunch {
@@ -488,7 +488,6 @@ public final class ClientVoiceNegotiator {
 
         if (!stopped && dialGeneration.get() == gen) {
             LOGGER.error(t, "e4all voice: Dialtone voice dial failed");
-            // Retry with a fresh host ticket after a dial failure.
             int attempt = autoReconnectAttempts.incrementAndGet();
             if (attempt <= MAX_AUTO_RECONNECTS && VoiceBridge.hasSvc() && isSessionAlive()) {
                 autoReconnectPending = true;

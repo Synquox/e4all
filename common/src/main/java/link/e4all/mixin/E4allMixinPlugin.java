@@ -14,6 +14,8 @@ import java.util.Set;
 public class E4allMixinPlugin implements IMixinConfigPlugin {
     private static final boolean HAS_SIGNATURES;
     private static final boolean HAS_COMMON_LISTENER_COOKIE;
+    private static final boolean HAS_CLIENTBOUND_HELLO_PACKET;
+    private static final boolean HAS_LEGACY_CRYPT;
     private static final boolean HAS_MULTIPLAYER_OPTIONS_SCREEN;
     private static final boolean HAS_SHARE_TO_LAN_SCREEN;
     private static final boolean HAS_WORLD_OPTIONS_SCREEN;
@@ -47,7 +49,13 @@ public class E4allMixinPlugin implements IMixinConfigPlugin {
         }
         HAS_COMMON_LISTENER_COOKIE = hasCookie;
 
+        // Minecraft 26.4 replaced ClientboundHelloPacket with the new key exchange packets.
+        // The legacy client handshake mixin has a typed reference to this class, so skip it
+        // when the runtime no longer provides that class.
         ClassLoader cl = E4allMixinPlugin.class.getClassLoader();
+        HAS_CLIENTBOUND_HELLO_PACKET =
+                cl.getResource("net/minecraft/network/protocol/login/ClientboundHelloPacket.class") != null;
+        HAS_LEGACY_CRYPT = cl.getResource("net/minecraft/util/Crypt.class") != null;
         HAS_MULTIPLAYER_OPTIONS_SCREEN =
                 cl.getResource("net/minecraft/client/gui/screens/MultiplayerOptionsScreen.class") != null
              || cl.getResource("net/minecraft/client/gui/screens/options/MultiplayerOptionsScreen.class") != null;
@@ -142,6 +150,13 @@ public class E4allMixinPlugin implements IMixinConfigPlugin {
 
     @Override
     public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
+        if (mixinClassName.endsWith("ClientHandshakePacketListenerImplMixin")
+                || mixinClassName.endsWith("ServerLoginPacketListenerImplMixin")
+                || mixinClassName.endsWith("ServerboundKeyPacketMixin")) {
+            // Preserve Fabric's intermediary-mapped mixin path; this guard targets Forge/NeoForge.
+            return IS_FABRIC_RUNTIME || (HAS_CLIENTBOUND_HELLO_PACKET && HAS_LEGACY_CRYPT);
+        }
+
         if (mixinClassName.endsWith("CommandsModernMixin")) {
             return IS_FABRIC_RUNTIME && HAS_REGISTER_VANILLA_COMMANDS;
         }

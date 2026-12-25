@@ -30,6 +30,8 @@ import folk.sisby.kaleido.lib.quiltconfig.api.values.TrackedValue;
 import link.e4mc.platform.Services;
 
 public class Config extends ReflectiveConfig {
+    public static final String DEFAULT_INVITE_CODE_SERVICE_URL = link.e4all.p2p.LegacyP2PConfig.DEFAULT_INVITE_CODE_SERVICE_URL;
+    public static final String DEFAULT_SIGNALING_SERVICE_URL = link.e4all.p2p.LegacyP2PConfig.DEFAULT_SIGNALING_SERVICE_URL;
     public static final Config INSTANCE = Config.createToml(Services.AGNOS.configDir(), "e4all-legacy", "e4all-legacy", Config.class);
 
     @Comment("Whether to hide the public address in chat. Click the hidden address to reveal it in the chat input so it can be copied.")
@@ -50,8 +52,25 @@ public class Config extends ReflectiveConfig {
     public final TrackedValue<Boolean> dialtonePlayerEnabled = this.value(true);
     @Comment("Disabled: direct P2P only, no relay maps")
     public final TrackedValue<String> dialtoneRelayMap = this.value("");
-    @Comment("Disabled: direct P2P only, no remote invite service")
-    public final TrackedValue<String> inviteCodeServiceUrl = this.value("");
+    @Comment("URL of the invite code service for resolving e4all short codes")
+    public final TrackedValue<String> inviteCodeServiceUrl = this.value(DEFAULT_INVITE_CODE_SERVICE_URL);
+    @Comment("URL of the P2P signaling service for coordinated hole punching (WebSocket host + HTTP guest)")
+    public final TrackedValue<String> signalingServiceUrl = this.value(DEFAULT_SIGNALING_SERVICE_URL);
+    @Comment("Delay (in ms) before starting signaling preparation in parallel while a direct attempt continues")
+    public final TrackedValue<Integer> directFirstSignalingThresholdMs = this.value(link.e4all.p2p.LegacyP2PConfig.DEFAULT_SIGNALING_THRESHOLD_MS);
+    @Comment("Comma-separated STUN servers used for direct hole punching")
+    public final TrackedValue<String> stunServers = this.value(link.e4all.p2p.LegacyP2PConfig.DEFAULT_STUN_SERVERS);
+
+    public link.e4all.p2p.LegacyP2PConfig toP2PConfig() {
+        return new link.e4all.p2p.LegacyP2PConfig(
+                inviteCodeServiceUrl.value(),
+                signalingServiceUrl.value(),
+                relayConnectTimeoutMs.value(),
+                directFirstSignalingThresholdMs.value(),
+                stunServers.value(),
+                useInsecureTLS.value()
+        );
+    }
     @Comment("Whether to hide direct IP addresses from the relay")
     public final TrackedValue<Boolean> dialtoneSanitizeTicket = this.value(true);
     @Comment("Keepalive probe interval in seconds to keep the relay session alive")

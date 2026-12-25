@@ -5,6 +5,8 @@ import folk.sisby.kaleido.lib.quiltconfig.api.annotations.Comment;
 import folk.sisby.kaleido.lib.quiltconfig.api.values.TrackedValue;
 
 public class Config extends ReflectiveConfig {
+    public static final String DEFAULT_INVITE_CODE_SERVICE_URL = "https://e4all-invite-code-worker.e4all.workers.dev";
+    public static final String DEFAULT_SIGNALING_SERVICE_URL = "https://e4all-signaling-v2.e4all.workers.dev";
     public static final Config INSTANCE = Config.createToml(Agnos.configDir(), "e4all", "e4all", Config.class);
 
     @Comment("Allows use of certain dedicated server commands such as /ban and /whitelist")
@@ -23,9 +25,9 @@ public class Config extends ReflectiveConfig {
     @Comment("Optional Mainline DHT lookup for short codes. OFF by default because enabling it publishes your host IP address.")
     public final TrackedValue<Boolean> dhtLookupEnabled = this.value(false);
     @Comment("Optional independent Invite Code Worker URL (e.g. https://e4all-invite.<subdomain>.workers.dev). Leave empty for offline/long-code-only mode. Never relays game data.")
-    public final TrackedValue<String> inviteCodeServiceUrl = this.value("https://e4all-invite-code-worker.e4all.workers.dev");
+    public final TrackedValue<String> inviteCodeServiceUrl = this.value(DEFAULT_INVITE_CODE_SERVICE_URL);
     @Comment("Optional independent P2P Signaling Worker URL (e.g. https://e4all-signaling.<subdomain>.workers.dev). Leave empty to disable signaling. Never relays game data.")
-    public final TrackedValue<String> signalingServiceUrl = this.value("https://e4all-p2p-signaling-worker.e4all.workers.dev");
+    public final TrackedValue<String> signalingServiceUrl = this.value(DEFAULT_SIGNALING_SERVICE_URL);
     @Comment("Default TTL (in seconds) for newly created Short Invite Codes on the Invite-Code Worker (60-86400).")
     public final TrackedValue<Integer> inviteCodeTtlSeconds = this.value(3600);
     @Comment("HTTP timeout (in milliseconds) for optional Invite-Code and P2P-Signaling backend requests.")
@@ -42,8 +44,10 @@ public class Config extends ReflectiveConfig {
     public final TrackedValue<Boolean> enableNatPmp = this.value(true);
     @Comment("Attempt PCP UDP port mapping when hosting (requires router support).")
     public final TrackedValue<Boolean> enablePcp = this.value(true);
-    @Comment("Direct P2P connection timeout in milliseconds (no relay fallback).")
+    @Comment("Direct P2P connection timeout per attempt in milliseconds (no relay fallback). One automatic signaling-assisted attempt shares twice this budget; manual retry gets a fresh budget.")
     public final TrackedValue<Integer> directConnectTimeoutMs = this.value(15000);
+    @Comment("Experimental delay (in milliseconds) before signaling preparation starts in parallel with a still-running direct connection. The direct attempt is never cancelled when this elapses.")
+    public final TrackedValue<Integer> directFirstSignalingThresholdMs = this.value(2000);
     @Comment("How long (in ms) a guest login may wait for a starting world to finish its first tick before being rejected. Heavy modpacks can stall a full server tick for several seconds; waiting avoids kicking everyone who joins in that window. Set to 0 to reject immediately instead of waiting.")
     public final TrackedValue<Integer> loginReadyTimeoutMs = this.value(15000);
 

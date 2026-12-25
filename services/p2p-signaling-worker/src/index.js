@@ -12,7 +12,7 @@ const ALLOWED_TYPES = new Set([
 const ALLOWED_WS_TYPES = new Set(["candidate", "candidates", "ready", "ping"]);
 const SESSION_ID_RE = /^[a-zA-Z0-9_-]{6,64}$/;
 const PEER_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
-const PUNCH_LEAD_TIME_MS = 400;
+const PUNCH_LEAD_TIME_MS = 1200;
 
 export function sanitizePeerId(raw) {
   if (raw == null || raw === "") return "";

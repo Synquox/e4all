@@ -40,6 +40,8 @@ public class QuiclimeSession {
 
     private volatile DialtoneServerChannel dialtoneChannel;
     private volatile String cachedTicket;
+    private final link.e4all.p2p.LegacyHostSessionCoordinator hostCoordinator =
+            new link.e4all.p2p.LegacyHostSessionCoordinator(Config.INSTANCE.toP2PConfig());
     private final AtomicBoolean stopInitiated = new AtomicBoolean(false);
     private final AtomicBoolean announced = new AtomicBoolean(false);
 
@@ -156,7 +158,7 @@ public class QuiclimeSession {
         state = State.STARTED;
 
         if (announced.compareAndSet(false, true) && Services.AGNOS.isClient()) {
-            String display = Config.INSTANCE.hideDomainInChat.value() ? "(share code hidden — click to copy)" : shareCode;
+            String display = Config.INSTANCE.hideDomainInChat.value() ? "(share code hidden, click to copy)" : shareCode;
             IChatComponent codeComp = new ChatComponentText(display);
             codeComp.setChatStyle(new ChatStyle()
                     .setColor(EnumChatFormatting.GREEN)
@@ -168,6 +170,31 @@ public class QuiclimeSession {
             msg.appendSibling(codeComp);
             E4mcClient.sendClientMessage(msg);
         }
+
+        final Endpoint ep = dialtoneChannel != null ? dialtoneChannel.getEndpoint() : null;
+        final String shareCodeForWorker = shareCode;
+        Thread regThread = new Thread(() -> {
+            if (stopInitiated.get()) {
+                return;
+            }
+            link.e4all.p2p.LegacyHostSessionCoordinator.RegistrationResult reg =
+                    hostCoordinator.startOrUpdate(shareCodeForWorker, ep);
+            if (!stopInitiated.get() && reg.shortCode != null && Services.AGNOS.isClient()) {
+                String displayShort = Config.INSTANCE.hideDomainInChat.value() ? "(short code hidden, click to copy)" : reg.shortCode;
+                IChatComponent shortComp = new ChatComponentText(displayShort);
+                shortComp.setChatStyle(new ChatStyle()
+                        .setColor(EnumChatFormatting.AQUA)
+                        .setUnderlined(true)
+                        .setChatClickEvent(new ClickEvent(ClickEvent.Action.SUGGEST_COMMAND, reg.shortCode))
+                        .setChatHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT,
+                                new ChatComponentText("Click to copy short invite code"))));
+                IChatComponent shortMsg = new ChatComponentText("[e4all] Short code: ");
+                shortMsg.appendSibling(shortComp);
+                E4mcClient.sendClientMessage(shortMsg);
+            }
+        }, "e4all-legacy-host-signaling-init");
+        regThread.setDaemon(true);
+        regThread.start();
     }
 
     private void fail(Throwable e) {
@@ -180,10 +207,14 @@ public class QuiclimeSession {
         String detail = e == null ? "unknown error" : (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName());
         E4mcClient.LOGGER.error(e, "e4all: direct P2P session failed (relays are disabled): {}", detail);
         E4mcClient.sendClientMessage(new ChatComponentText(
-                "\u00A7c[e4all]\u00A7r Direct P2P failed (relays are disabled): " + detail));
+                "\u00A7c[e4all]\u00A7r Couldn't host a direct connection: " + detail + ". Try having another player host, turning off any VPN, or switching off mobile data/hotspot."));
     }
 
     private void cleanupChannels() {
+        try {
+            hostCoordinator.close();
+        } catch (Throwable ignored) {
+        }
         DialtoneServerChannel ch = dialtoneChannel;
         dialtoneChannel = null;
         if (ch != null) {

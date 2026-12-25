@@ -34,8 +34,8 @@ public final class HostVoiceNegotiator {
     private static final long NEGOTIATION_TTL_MS = 60_000;
     private static final int MAX_TICKET_POLL_ATTEMPTS = 10;
     private static final int VOICE_STUN_TIMEOUT_MS = 1500;
-    private static final int VOICE_PUNCH_DURATION_MS = 3500;
-    private static final int VOICE_PUNCH_INTERVAL_MS = 40;
+    private static final int VOICE_PUNCH_DURATION_MS = 8000;
+    private static final int VOICE_PUNCH_INTERVAL_MS = 50;
 
     private HostVoiceNegotiator() {}
 
@@ -215,7 +215,6 @@ public final class HostVoiceNegotiator {
                 player.getScoreboardName(), hasVoiceClient);
 
         if (isLocalHostPlayer(player)) {
-            // The integrated host must not negotiate with itself.
             E4allClient.LOGGER.debug("e4all voice: ignoring HELLO from the local host player {}",
                     player.getScoreboardName());
             return;
@@ -230,7 +229,6 @@ public final class HostVoiceNegotiator {
         }
 
         if (!hasVoiceClient) {
-            // Guest has e4all but no SVC; voice requires SVC on both sides
             VoiceControl.sendToPlayer(player, VoiceControl.encodeOffer(
                     VoiceControl.TRANSPORT_NONE, "", List.of(),
                     VoiceFailure.PEER_LACKS_SVC));

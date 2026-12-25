@@ -28,6 +28,7 @@ public class Doctor {
         sb.append("direct P2P network diagnostics:\n");
         List<String> globalIpv6 = new ArrayList<>();
         List<String> siteIpv4 = new ArrayList<>();
+        List<String> cgnatIpv4 = new ArrayList<>();
         List<String> publicIpv4 = new ArrayList<>();
         try {
             Enumeration<NetworkInterface> ifaces = NetworkInterface.getNetworkInterfaces();
@@ -48,7 +49,9 @@ public class Doctor {
                             globalIpv6.add(entry);
                         }
                     } else if (addr instanceof Inet4Address) {
-                        if (addr.isSiteLocalAddress() || isCgnatIpv4(addr.getAddress())) {
+                        if (isCgnatIpv4(addr.getAddress())) {
+                            cgnatIpv4.add(entry);
+                        } else if (addr.isSiteLocalAddress()) {
                             siteIpv4.add(entry);
                         } else {
                             publicIpv4.add(entry);
@@ -62,13 +65,22 @@ public class Doctor {
         }
         sb.append("  global IPv6 addresses: ").append(globalIpv6.isEmpty() ? "(none detected)" : String.join(", ", globalIpv6)).append("\n");
         sb.append("  public IPv4 addresses: ").append(publicIpv4.isEmpty() ? "(none detected)" : String.join(", ", publicIpv4)).append("\n");
-        sb.append("  LAN/NAT IPv4 addresses: ").append(siteIpv4.isEmpty() ? "(none detected)" : String.join(", ", siteIpv4)).append("\n");
+        sb.append("  CGNAT IPv4 addresses (100.64.0.0/10): ").append(cgnatIpv4.isEmpty() ? "(none detected)" : String.join(", ", cgnatIpv4)).append("\n");
+        sb.append("  LAN IPv4 addresses: ").append(siteIpv4.isEmpty() ? "(none detected)" : String.join(", ", siteIpv4)).append("\n");
         sb.append("  relay mode: disabled (direct encrypted QUIC only)\n");
-        if (globalIpv6.isEmpty() && publicIpv4.isEmpty()) {
+        if (!cgnatIpv4.isEmpty() && globalIpv6.isEmpty() && publicIpv4.isEmpty()) {
+            sb.append("  reachability hint: CGNAT (100.64.x.x) detected with no global IPv6 or public IPv4 address. ");
+            sb.append("Incoming direct joins will likely fail, have a player with IPv6 or a public IPv4 host, or switch off mobile data/hotspot.\n");
+        } else if (globalIpv6.isEmpty() && publicIpv4.isEmpty()) {
             sb.append("  reachability hint: no global IPv6 or public IPv4 address detected on local interfaces. ");
-            sb.append("Direct joins over the internet require IPv6, UPnP/NAT-PMP/PCP mapping, or manual UDP port forwarding.\n");
+            sb.append("Direct joins over the internet require IPv6, UPnP/NAT-PMP/PCP mapping, or manual UDP port forwarding. ");
+            sb.append("If friends cannot join, try having a player with IPv6 or a public IPv4 host.\n");
+        } else if (globalIpv6.isEmpty()) {
+            sb.append("  reachability hint: public IPv4 detected, but no global IPv6 address. IPv6-only friends will not be able to join you directly.\n");
+        } else if (publicIpv4.isEmpty()) {
+            sb.append("  reachability hint: global IPv6 detected, but no public IPv4 address. IPv4-only friends may not be able to join you directly.\n");
         } else {
-            sb.append("  reachability hint: direct address candidate(s) found; note that a local check cannot prove external firewall/NAT reachability.\n");
+            sb.append("  reachability hint: direct IPv4 and IPv6 candidate(s) found; note that a local check cannot prove external firewall/NAT reachability.\n");
         }
         return sb.toString();
     }

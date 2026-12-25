@@ -188,7 +188,7 @@ publishMods {
         version = project.version + "-fabric-modern"
         displayName = "[Fabric Modern] $project.version"
         modLoaders.addAll("fabric", "quilt")
-        minecraftVersions.addAll(rootProject.ext.modernMcVersions)
+        minecraftVersions.addAll(rootProject.ext.modernMcVersions.findAll { !it.contains('-snapshot') && !it.contains('-pre') && !it.contains('-rc') })
         client = true
         server = true
 

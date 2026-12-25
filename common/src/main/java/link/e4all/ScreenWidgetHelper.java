@@ -39,10 +39,6 @@ public final class ScreenWidgetHelper {
                 .append(Mirror.translatable(stateKey));
     }
 
-    /**
-     * Cycles the Online Mode button through:
-     * True -> False (Offline) -> False + UUID Fix -> True.
-     */
     public static void cycleOnlineModeState() {
         boolean offline = Config.INSTANCE.offlineMode.value();
         boolean uuidFixer = Config.INSTANCE.uuidFixer.value();
@@ -66,6 +62,9 @@ public final class ScreenWidgetHelper {
             for (var child : screen.children()) {
                 if (child instanceof EditBox portField) {
                     y = portField.getY() + portField.getHeight() + 6;
+                    // ShareToLanScreen has room for both e4all controls below the port field.
+                    // Reserve the first row for Server Settings and put Online Mode underneath.
+                    y += 24;
                     break;
                 }
             }
@@ -128,7 +127,6 @@ public final class ScreenWidgetHelper {
                 create = tooltipCls.getMethod("create", Component.class);
                 set = Button.class.getMethod("setTooltip", tooltipCls);
             } catch (Throwable ignored) {
-                // Tooltip was introduced in MC 1.19.3; older versions safely skip it
             }
             CREATE_METHOD = create;
             SET_TOOLTIP_METHOD = set;
@@ -153,7 +151,7 @@ public final class ScreenWidgetHelper {
 
     public static Object updateOrCreateJoinButton(Screen screen, Object currentButton) {
         try {
-            int buttonW = 76, buttonH = 20;
+            int buttonW = 104, buttonH = 20;
             int x = screen.width - buttonW - 8;
             int y = 8;
 
@@ -164,14 +162,49 @@ public final class ScreenWidgetHelper {
                 return b;
             }
 
-            Button button = Button.builder(Mirror.literal("e4all Join"), b -> {
-                setScreen(new E4allJoinScreen(screen));
+            Button button = Button.builder(Mirror.translatable("text.e4all_minecraft.servers.button.open"), b -> {
+                setScreen(new link.e4all.servers.E4AllServersScreen(screen));
             }).bounds(x, y, buttonW, buttonH).build();
 
             addWidget(screen, button);
             return button;
         } catch (Throwable e) {
-            E4allClient.LOGGER.warn("Failed to add e4all Join button to Multiplayer screen", e);
+            E4allClient.LOGGER.warn("Failed to add E4All Servers button to Multiplayer screen", e);
+        }
+        return currentButton;
+    }
+
+    public static Object updateOrCreateServerSettingsButton(Screen screen, Object currentButton, String screenName) {
+        try {
+            int buttonW = 200, buttonH = 20;
+            int centerX = screen.width / 2 - buttonW / 2;
+            int onlineY = screen.height - 75;
+            for (var child : screen.children()) {
+                if (child instanceof EditBox portField) {
+                    onlineY = portField.getY() + portField.getHeight() + 6;
+                    break;
+                }
+            }
+            // The first row starts below the port field; Online Mode is placed on the next row.
+            int maxY = screen.height - buttonH - 28 - 24;
+            int y = Math.max(4, Math.min(onlineY, maxY));
+            int x = centerX;
+
+            if (currentButton instanceof Button b && screen.children().contains(b)) {
+                b.setX(x);
+                b.setY(y);
+                b.setWidth(buttonW);
+                return b;
+            }
+
+            Button button = Button.builder(Mirror.translatable("text.e4all_minecraft.servers.button.settings"), b -> {
+                setScreen(new link.e4all.servers.HostSettingsScreen(screen));
+            }).bounds(x, y, buttonW, buttonH).build();
+
+            addWidget(screen, button);
+            return button;
+        } catch (Throwable e) {
+            E4allClient.LOGGER.warn("Failed to add E4All Server Settings button to " + screenName, e);
         }
         return currentButton;
     }
@@ -182,14 +215,14 @@ public final class ScreenWidgetHelper {
             if (mc == null) {
                 return;
             }
-            // 1.16 - 1.21.11
-            try {
-                Method m = mc.getClass().getMethod("setScreen", Screen.class);
-                m.invoke(mc, screen);
-                return;
-            } catch (NoSuchMethodException ignored) {
+            for (String methodName : new String[]{"setScreen", "method_1507", "m_91152_"}) {
+                try {
+                    Method m = mc.getClass().getMethod(methodName, Screen.class);
+                    m.invoke(mc, screen);
+                    return;
+                } catch (NoSuchMethodException ignored) {
+                }
             }
-            // 26.4+
             try {
                 java.lang.reflect.Field guiField = mc.getClass().getField("gui");
                 Object gui = guiField.get(mc);

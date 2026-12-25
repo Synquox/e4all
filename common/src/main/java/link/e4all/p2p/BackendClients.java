@@ -10,6 +10,7 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.URI;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -29,9 +30,46 @@ public final class BackendClients {
         }
     }
 
-    public record CreatedInvite(String code, String sessionId, long expiresAtMs, String deleteToken) {}
+    public record ServerMetadata(
+            String motd,
+            String protocolVersion,
+            boolean passwordRequired
+    ) {
+        public static ServerMetadata empty() {
+            return new ServerMetadata("", "", false);
+        }
+    }
 
-    public record ResolvedInvite(String code, String invite, String sessionId, long expiresAtMs) {}
+    public record CreatedInvite(
+            String code,
+            String sessionId,
+            long expiresAtMs,
+            String deleteToken,
+            String mode
+    ) {
+        public CreatedInvite(String code, String sessionId, long expiresAtMs, String deleteToken) {
+            this(code, sessionId, expiresAtMs, deleteToken, "session");
+        }
+    }
+
+    public record ResolvedInvite(
+            String code,
+            String invite,
+            String sessionId,
+            long expiresAtMs,
+            long createdAtMs,
+            boolean active,
+            boolean offline,
+            String mode,
+            ServerMetadata metadata,
+            Long leaseExpiresAtMs
+    ) {
+        public boolean usable() {
+            return active && invite != null && !invite.isBlank();
+        }
+    }
+
+    public record DeactivateResult(boolean deactivated, boolean mismatch, int httpStatus) {}
 
     public record PeerSignal(String peerId, long punchAtMs, long readyAtMs) {}
 
@@ -93,25 +131,45 @@ public final class BackendClients {
         }
 
         public CreatedInvite createInviteRecord(String longConnectionCode, String sessionId, int ttlSeconds) throws Exception {
+            return createInviteRecord(longConnectionCode, sessionId, ttlSeconds, "session", ServerMetadata.empty(), 180);
+        }
+
+        public CreatedInvite createInviteRecord(
+                String longConnectionCode,
+                String sessionId,
+                int ttlSeconds,
+                String mode,
+                ServerMetadata metadata,
+                int leaseSeconds
+        ) throws Exception {
             if (!isConfigured()) {
                 throw new IllegalStateException("Invite-Code server is not configured (use Long Connection Code directly).");
             }
             if (longConnectionCode == null || !longConnectionCode.trim().startsWith(ConnectionCode.PREFIX_V1)) {
                 throw new IllegalArgumentException("Long connection code must start with 'v1_'.");
             }
+            String normalizedMode = "saved".equalsIgnoreCase(mode) ? "saved" : "session";
+            int maxTtl = "saved".equals(normalizedMode) ? 30 * 86_400 : 86_400;
             JsonObject payload = new JsonObject();
             payload.addProperty("invite", longConnectionCode.trim());
-            payload.addProperty("ttlSeconds", Math.max(60, Math.min(ttlSeconds, 86_400)));
+            payload.addProperty("ttlSeconds", Math.max(60, Math.min(ttlSeconds, maxTtl)));
+            payload.addProperty("mode", normalizedMode);
+            payload.addProperty("leaseSeconds", clampLeaseSeconds(leaseSeconds));
+            payload.add("metadata", metadataToJson(metadata));
             if (sessionId != null && !sessionId.isBlank()) {
                 payload.addProperty("sessionId", sessionId.trim());
             }
             HttpResponse resp = requestWithRetry("POST", baseUrl + "/api/v1/codes", GSON.toJson(payload), null, timeoutMs, maxRetries);
-            if (resp.status() == 429) {
-                throw new BackendException(429, "rate_limited", "Invite-Code server rate limit reached. Please wait and retry.");
+            if (resp.status() == 429 || resp.status() == 503) {
+                throw new BackendException(resp.status(), "rate_limited", inviteError(
+                        "text.e4all_minecraft.servers.invite.error.rateLimitRetry",
+                        "The free invite-code server reached its limit. Use a Long Connection Code (v1_...) directly, or try again later."));
             }
             if (!resp.ok()) {
-                throw new BackendException(resp.status(), extractErrorCode(resp.body()),
-                        "Invite-Code server returned HTTP " + resp.status() + ": " + extractErrorMessage(resp.body()));
+                throw new BackendException(resp.status(), extractErrorCode(resp.body()), inviteError(
+                        "text.e4all_minecraft.servers.invite.error.http",
+                        "Invite-Code server returned HTTP %s: %s",
+                        resp.status(), extractErrorMessage(resp.body())));
             }
             JsonObject json = GSON.fromJson(resp.body(), JsonObject.class);
             if (json == null || !json.has("code")) {
@@ -121,12 +179,152 @@ public final class BackendClients {
                     json.get("code").getAsString(),
                     json.has("sessionId") && !json.get("sessionId").isJsonNull() ? json.get("sessionId").getAsString() : sessionId,
                     json.has("expiresAt") && !json.get("expiresAt").isJsonNull() ? json.get("expiresAt").getAsLong() : 0L,
-                    json.has("deleteToken") && !json.get("deleteToken").isJsonNull() ? json.get("deleteToken").getAsString() : null
+                    json.has("deleteToken") && !json.get("deleteToken").isJsonNull() ? json.get("deleteToken").getAsString() : null,
+                    json.has("mode") && !json.get("mode").isJsonNull() ? json.get("mode").getAsString() : normalizedMode
             );
         }
 
+        public ResolvedInvite bindSession(
+                String shortCode,
+                String deleteToken,
+                String longConnectionCode,
+                String sessionId,
+                ServerMetadata metadata,
+                int leaseSeconds
+        ) throws Exception {
+            if (!isConfigured()) {
+                throw new IllegalStateException("Invite-Code server is not configured.");
+            }
+            if (deleteToken == null || deleteToken.isBlank()) {
+                throw new IllegalArgumentException("Owner token is required to rebind a saved code.");
+            }
+            if (longConnectionCode == null || !longConnectionCode.trim().startsWith(ConnectionCode.PREFIX_V1)) {
+                throw new IllegalArgumentException("Long connection code must start with 'v1_'.");
+            }
+            String normalized = requireNormalizedCode(shortCode);
+            JsonObject payload = new JsonObject();
+            payload.addProperty("invite", longConnectionCode.trim());
+            if (sessionId != null && !sessionId.isBlank()) {
+                payload.addProperty("sessionId", sessionId.trim());
+            }
+            payload.addProperty("leaseSeconds", clampLeaseSeconds(leaseSeconds));
+            payload.add("metadata", metadataToJson(metadata));
+            HttpResponse resp = requestWithRetry(
+                    "POST",
+                    baseUrl + "/api/v1/codes/" + normalized + "/session",
+                    GSON.toJson(payload),
+                    deleteToken,
+                    timeoutMs,
+                    maxRetries
+            );
+            if (resp.status() == 410) {
+                throw new BackendException(410, "code_expired", inviteError(
+                        "text.e4all_minecraft.servers.invite.error.savedExpired",
+                        "Saved invite code '%s' has expired.", normalized));
+            }
+            if (resp.status() == 404) {
+                throw new BackendException(404, "not_found", inviteError(
+                        "text.e4all_minecraft.servers.invite.error.savedNotFound",
+                        "Saved invite code '%s' was not found.", normalized));
+            }
+            if (!resp.ok()) {
+                throw new BackendException(resp.status(), extractErrorCode(resp.body()), inviteError(
+                        "text.e4all_minecraft.servers.invite.error.http",
+                        "Invite-Code server returned HTTP %s: %s",
+                        resp.status(), extractErrorMessage(resp.body())));
+            }
+            return parseResolved(normalized, GSON.fromJson(resp.body(), JsonObject.class));
+        }
+
+        public DeactivateResult deactivate(String shortCode, String deleteToken, String expectedSessionId) throws Exception {
+            if (!isConfigured() || deleteToken == null || deleteToken.isBlank()) {
+                return new DeactivateResult(false, false, 0);
+            }
+            String normalized = requireNormalizedCode(shortCode);
+            JsonObject payload = new JsonObject();
+            if (expectedSessionId != null && !expectedSessionId.isBlank()) {
+                payload.addProperty("expectedSessionId", expectedSessionId.trim());
+            }
+            HttpResponse resp = requestWithRetry(
+                    "POST",
+                    baseUrl + "/api/v1/codes/" + normalized + "/deactivate",
+                    GSON.toJson(payload),
+                    deleteToken,
+                    timeoutMs,
+                    0
+            );
+            if (resp.status() == 409) {
+                return new DeactivateResult(false, true, 409);
+            }
+            return new DeactivateResult(resp.ok(), false, resp.status());
+        }
+
+        public long heartbeat(String shortCode, String deleteToken, String sessionId, int leaseSeconds) throws Exception {
+            if (!isConfigured()) {
+                throw new IllegalStateException("Invite-Code server is not configured.");
+            }
+            if (deleteToken == null || deleteToken.isBlank()) {
+                throw new IllegalArgumentException("Owner token is required for heartbeat.");
+            }
+            String normalized = requireNormalizedCode(shortCode);
+            JsonObject payload = new JsonObject();
+            if (sessionId != null && !sessionId.isBlank()) {
+                payload.addProperty("sessionId", sessionId.trim());
+            }
+            payload.addProperty("leaseSeconds", clampLeaseSeconds(leaseSeconds));
+            HttpResponse resp = requestWithRetry(
+                    "POST",
+                    baseUrl + "/api/v1/codes/" + normalized + "/heartbeat",
+                    GSON.toJson(payload),
+                    deleteToken,
+                    timeoutMs,
+                    0
+            );
+            if (!resp.ok()) {
+                throw new BackendException(resp.status(), extractErrorCode(resp.body()), inviteError(
+                        "text.e4all_minecraft.servers.invite.error.heartbeatHttp",
+                        "Invite-Code heartbeat failed with HTTP %s: %s",
+                        resp.status(), extractErrorMessage(resp.body())));
+            }
+            JsonObject json = GSON.fromJson(resp.body(), JsonObject.class);
+            return json != null && json.has("leaseExpiresAt") && !json.get("leaseExpiresAt").isJsonNull()
+                    ? json.get("leaseExpiresAt").getAsLong()
+                    : System.currentTimeMillis() + 60_000L;
+        }
+
+        public ServerMetadata updateMetadata(String shortCode, String deleteToken, ServerMetadata metadata) throws Exception {
+            if (!isConfigured() || deleteToken == null || deleteToken.isBlank()) {
+                throw new IllegalStateException("Invite-Code server is not configured.");
+            }
+            String normalized = requireNormalizedCode(shortCode);
+            JsonObject payload = new JsonObject();
+            payload.add("metadata", metadataToJson(metadata));
+            HttpResponse resp = requestWithRetry(
+                    "POST",
+                    baseUrl + "/api/v1/codes/" + normalized + "/metadata",
+                    GSON.toJson(payload),
+                    deleteToken,
+                    timeoutMs,
+                    0
+            );
+            if (!resp.ok()) {
+                throw new BackendException(resp.status(), extractErrorCode(resp.body()), inviteError(
+                        "text.e4all_minecraft.servers.invite.error.metadataHttp",
+                        "Invite metadata update failed with HTTP %s: %s",
+                        resp.status(), extractErrorMessage(resp.body())));
+            }
+            JsonObject json = GSON.fromJson(resp.body(), JsonObject.class);
+            return parseMetadata(json != null && json.has("metadata") ? json.getAsJsonObject("metadata") : null);
+        }
+
         public String resolveInvite(String shortCode) throws Exception {
-            return resolveInviteRecord(shortCode).invite();
+            ResolvedInvite resolved = resolveInviteRecord(shortCode);
+            if (!resolved.active() || resolved.invite() == null || resolved.invite().isBlank()) {
+                throw new BackendException(409, "host_offline", inviteError(
+                        "text.e4all_minecraft.servers.invite.error.hostOffline",
+                        "Oops, this server is already closed!"));
+            }
+            return resolved.invite();
         }
 
         public ResolvedInvite resolveInviteRecord(String shortCode) throws Exception {
@@ -139,31 +337,35 @@ public final class BackendClients {
             }
             HttpResponse resp = requestWithRetry("GET", baseUrl + "/api/v1/codes/" + normalized, null, null, timeoutMs, maxRetries);
             if (resp.status() == 410) {
-                throw new BackendException(410, "code_expired",
-                        "Invite code '" + normalized + "' has expired. Ask the host for a fresh code.");
+                throw new BackendException(410, "code_expired", inviteError(
+                        "text.e4all_minecraft.servers.invite.error.expiredAskHost",
+                        "Invite code '%s' has expired. Ask the host for a fresh code.", normalized));
             }
             if (resp.status() == 404) {
-                throw new BackendException(404, "not_found",
-                        "Invite code '" + normalized + "' was not found or has expired.");
+                throw new BackendException(404, "not_found", inviteError(
+                        "text.e4all_minecraft.servers.invite.error.notFoundOrExpired",
+                        "Invite code '%s' was not found or has expired.", normalized));
             }
-            if (resp.status() == 429) {
-                throw new BackendException(429, "rate_limited",
-                        "Too many invite lookups. Please wait a moment and try again.");
+            if (resp.status() == 429 || resp.status() == 503) {
+                throw new BackendException(resp.status(), "rate_limited", inviteError(
+                        "text.e4all_minecraft.servers.invite.error.tooManyLookups",
+                        "The free invite-code server reached its limit. Use a Long Connection Code (v1_...) directly, or try again later."));
             }
             if (!resp.ok()) {
-                throw new BackendException(resp.status(), extractErrorCode(resp.body()),
-                        "Invite-Code server returned HTTP " + resp.status() + ": " + extractErrorMessage(resp.body()));
+                throw new BackendException(resp.status(), extractErrorCode(resp.body()), inviteError(
+                        "text.e4all_minecraft.servers.invite.error.http",
+                        "Invite-Code server returned HTTP %s: %s",
+                        resp.status(), extractErrorMessage(resp.body())));
             }
             JsonObject json = GSON.fromJson(resp.body(), JsonObject.class);
-            if (json == null || !json.has("invite")) {
-                throw new IllegalStateException("Invite-Code server returned an empty invite.");
+            if (json == null || !json.has("code")) {
+                throw new IllegalStateException("Invite-Code server returned an invalid response.");
             }
-            return new ResolvedInvite(
-                    normalized,
-                    json.get("invite").getAsString(),
-                    json.has("sessionId") && !json.get("sessionId").isJsonNull() ? json.get("sessionId").getAsString() : null,
-                    json.has("expiresAt") && !json.get("expiresAt").isJsonNull() ? json.get("expiresAt").getAsLong() : 0L
-            );
+            return parseResolved(normalized, json);
+        }
+
+        private static String inviteError(String key, String fallback, Object... args) {
+            return link.e4all.Mirror.translatedStringOrDefault(key, fallback, args);
         }
 
         public boolean deleteInvite(String shortCode, String deleteToken) throws Exception {
@@ -184,6 +386,79 @@ public final class BackendClients {
             );
             return resp.ok();
         }
+
+        private String requireNormalizedCode(String shortCode) {
+            String normalized = ConnectionCode.normalizeShortCode(shortCode);
+            if (normalized == null) {
+                throw new IllegalArgumentException("Invalid short invite code format (expected XXXX-XXXX).");
+            }
+            return normalized;
+        }
+
+        private static int clampLeaseSeconds(int leaseSeconds) {
+            return Math.max(30, Math.min(leaseSeconds, 43_200));
+        }
+
+        private static JsonObject metadataToJson(ServerMetadata metadata) {
+            JsonObject obj = new JsonObject();
+            ServerMetadata m = metadata == null ? ServerMetadata.empty() : metadata;
+            String motd = m.motd() == null ? "" : m.motd();
+            String protocol = m.protocolVersion() == null ? "" : m.protocolVersion();
+            obj.addProperty("motd", motd);
+            obj.addProperty("protocolVersion", protocol);
+            obj.addProperty("passwordRequired", m.passwordRequired());
+            return obj;
+        }
+
+        private static ServerMetadata parseMetadata(JsonObject obj) {
+            if (obj == null) {
+                return ServerMetadata.empty();
+            }
+            String motd = obj.has("motd") && !obj.get("motd").isJsonNull() ? obj.get("motd").getAsString() : "";
+            String protocol = obj.has("protocolVersion") && !obj.get("protocolVersion").isJsonNull()
+                    ? obj.get("protocolVersion").getAsString() : "";
+            boolean passwordRequired = obj.has("passwordRequired") && !obj.get("passwordRequired").isJsonNull()
+                    && obj.get("passwordRequired").getAsBoolean();
+            return new ServerMetadata(motd, protocol, passwordRequired);
+        }
+
+        private static ResolvedInvite parseResolved(String normalizedCode, JsonObject json) {
+            if (json == null) {
+                throw new IllegalStateException("Invite-Code server returned an empty response.");
+            }
+            String invite = json.has("invite") && !json.get("invite").isJsonNull()
+                    ? json.get("invite").getAsString() : null;
+            if (invite != null && invite.isBlank()) {
+                invite = null;
+            }
+            // Older Worker responses did not include an explicit "active" flag; infer it from
+            // the presence of an invite payload in that case.
+            boolean active = json.has("active") && !json.get("active").isJsonNull()
+                    ? json.get("active").getAsBoolean()
+                    : invite != null;
+            boolean offline = json.has("offline") && !json.get("offline").isJsonNull()
+                    ? json.get("offline").getAsBoolean() : !active;
+            String sessionId = json.has("sessionId") && !json.get("sessionId").isJsonNull()
+                    ? json.get("sessionId").getAsString() : null;
+            long createdAt = json.has("createdAt") && !json.get("createdAt").isJsonNull()
+                    ? json.get("createdAt").getAsLong() : 0L;
+            long expiresAt = json.has("expiresAt") && !json.get("expiresAt").isJsonNull()
+                    ? json.get("expiresAt").getAsLong() : 0L;
+            String mode = json.has("mode") && !json.get("mode").isJsonNull()
+                    ? json.get("mode").getAsString() : "session";
+            JsonObject metaObj = json.has("metadata") && !json.get("metadata").isJsonNull()
+                    && json.get("metadata").isJsonObject() ? json.getAsJsonObject("metadata") : null;
+            ServerMetadata metadata = parseMetadata(metaObj);
+            Long leaseExpiresAt = json.has("leaseExpiresAt") && !json.get("leaseExpiresAt").isJsonNull()
+                    ? json.get("leaseExpiresAt").getAsLong() : null;
+            String code = json.has("code") && !json.get("code").isJsonNull()
+                    ? json.get("code").getAsString() : normalizedCode;
+            if (!active) {
+                invite = null;
+                sessionId = null;
+            }
+            return new ResolvedInvite(code, invite, sessionId, expiresAt, createdAt, active, offline, mode, metadata, leaseExpiresAt);
+        }
     }
 
     public static final class SignalingClient {
@@ -203,6 +478,35 @@ public final class BackendClients {
 
         public boolean isConfigured() {
             return baseUrl != null;
+        }
+
+        public int timeoutMs() {
+            return timeoutMs;
+        }
+
+        /** WebSocket URL for host/guest signaling, or null when signaling is disabled. */
+        public URI webSocketUri(String sessionId, String role, String peerId) {
+            if (!isConfigured() || sessionId == null || sessionId.isBlank() || role == null || role.isBlank()) {
+                return null;
+            }
+            String wsBase;
+            if (baseUrl.startsWith("https://")) {
+                wsBase = "wss://" + baseUrl.substring("https://".length());
+            } else if (baseUrl.startsWith("http://")) {
+                wsBase = "ws://" + baseUrl.substring("http://".length());
+            } else {
+                return null;
+            }
+            StringBuilder sb = new StringBuilder(wsBase)
+                    .append("/api/v1/sessions/")
+                    .append(sessionId)
+                    .append("/ws?role=")
+                    .append(role);
+            if (peerId != null && !peerId.isBlank()) {
+                sb.append("&peerId=")
+                        .append(java.net.URLEncoder.encode(peerId.trim(), StandardCharsets.UTF_8));
+            }
+            return URI.create(sb.toString());
         }
 
         public void publishCandidates(String sessionId, String role, List<DirectCandidate> candidates) throws Exception {
@@ -229,6 +533,7 @@ public final class BackendClients {
                 arr.add(obj);
             }
             payload.add("candidates", arr);
+            JoinMetrics.INSTANCE.workerRequest();
             HttpResponse resp = requestWithRetry(
                     "POST",
                     baseUrl + "/api/v1/sessions/" + sessionId + "/candidates",
@@ -259,6 +564,7 @@ public final class BackendClients {
             if (peerId != null && !peerId.isBlank()) {
                 payload.addProperty("peerId", peerId.trim());
             }
+            JoinMetrics.INSTANCE.workerRequest();
             HttpResponse resp = requestWithRetry(
                     "POST",
                     baseUrl + "/api/v1/sessions/" + sessionId + "/ready",
@@ -296,6 +602,7 @@ public final class BackendClients {
             if (peerId != null && !peerId.isBlank()) {
                 query += "&peerId=" + java.net.URLEncoder.encode(peerId.trim(), StandardCharsets.UTF_8);
             }
+            JoinMetrics.INSTANCE.workerRequest();
             HttpResponse resp = requestWithRetry(
                     "GET",
                     baseUrl + "/api/v1/sessions/" + sessionId + "/candidates?" + query,
@@ -351,6 +658,7 @@ public final class BackendClients {
             if (!isConfigured() || sessionId == null || sessionId.isBlank()) {
                 return;
             }
+            JoinMetrics.INSTANCE.hostWorkerRequest();
             requestWithRetry("DELETE", baseUrl + "/api/v1/sessions/" + sessionId + "/candidates", null, null, timeoutMs, 0);
         }
     }

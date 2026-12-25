@@ -13,7 +13,7 @@
   "contact": {
     "sources": "https://github.com/Synquox/e4all"
   },
-  "license": "MIT",
+  "license": "LGPL-3.0-or-later",
   "icon": "e4all_icon.png",
   "environment": "*",
   "entrypoints": {

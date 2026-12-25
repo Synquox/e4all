@@ -20,6 +20,7 @@ import net.minecraft.ChatFormatting;
 
 import java.net.SocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public class DialtoneServerChannel extends AbstractServerChannel {
     // bootstrap option for the dedicated voice-ALPN endpoint
@@ -47,8 +48,15 @@ public class DialtoneServerChannel extends AbstractServerChannel {
     Endpoint endpoint;
     Thread dispatcher;
     volatile boolean closed = false;
+    private final AtomicBoolean acceptInFlight = new AtomicBoolean(false);
     boolean voiceMode = false;
     private long lastEndpointErrorChatMs = 0L;
+    private volatile java.util.function.Supplier<link.e4all.auth.PasswordAuthGate> hostPasswordGateSupplier;
+
+    /** Sets the per-session password gate supplier; used only for game (not voice) children. */
+    public void setHostPasswordGateSupplier(java.util.function.Supplier<link.e4all.auth.PasswordAuthGate> supplier) {
+        this.hostPasswordGateSupplier = supplier;
+    }
 
     @Override
     protected boolean isCompatible(EventLoop loop) {
@@ -162,9 +170,20 @@ public class DialtoneServerChannel extends AbstractServerChannel {
 
     @Override
     protected void doBeginRead() throws Exception {
-        if (endpoint == null) return;
-        endpoint.accept().thenAccept(preconn -> {
-            E4allClient.LOGGER.info("preconn accepted, dialtone child registered");
+        if (endpoint == null || closed) return;
+        if (!acceptInFlight.compareAndSet(false, true)) return;
+        final Endpoint activeEndpoint = endpoint;
+        activeEndpoint.accept().thenAccept(preconn -> {
+            acceptInFlight.set(false);
+            if (closed) {
+                preconn.thenAccept(conn -> {
+                    try {
+                        conn.close(0, new byte[0]);
+                    } catch (Throwable ignored) {}
+                });
+                return;
+            }
+            E4allClient.LOGGER.debug("preconn accepted, dialtone child registered");
             var channel = new DialtoneChannel(this);
             eventLoop().execute(() -> {
                 if (closed) {
@@ -182,12 +201,28 @@ public class DialtoneServerChannel extends AbstractServerChannel {
                 }
             });
             preconn.thenAccept(conn -> {
+                if (closed || channel.closed) {
+                    try {
+                        conn.close(0, new byte[0]);
+                    } catch (Throwable ignored) {}
+                    return;
+                }
                 E4allClient.LOGGER.info("conn accepted, dialtone child pre-active");
                 channel.connection = conn;
                 conn.acceptBi().thenAccept(bidi -> {
+                    if (closed || channel.closed) {
+                        try {
+                            bidi.close();
+                        } catch (Throwable ignored) {}
+                        return;
+                    }
                     E4allClient.LOGGER.info("bidi accepted, dialtone child active");
                     channel.stream = bidi;
-                    channel.eventLoop().execute(() -> channel.pipeline().fireChannelActive());
+                    link.e4all.auth.PasswordAuthGate gate = (!voiceMode && hostPasswordGateSupplier != null)
+                            ? hostPasswordGateSupplier.get()
+                            : null;
+                    channel.setHostPasswordGate(gate);
+                    channel.eventLoop().execute(() -> channel.activateAfterOptionalHostAuth(gate));
                 }).exceptionally(biErr -> {
                     E4allClient.LOGGER.warn("Failed to accept bidirectional stream", biErr);
                     channel.eventLoop().execute(() -> channel.pipeline().fireChannelInactive());
@@ -205,7 +240,10 @@ public class DialtoneServerChannel extends AbstractServerChannel {
                 return null;
             });
         }).exceptionally(e -> {
-            eventLoop().execute(() -> pipeline().fireExceptionCaught(e));
+            acceptInFlight.set(false);
+            if (!closed) {
+                eventLoop().execute(() -> pipeline().fireExceptionCaught(e));
+            }
             return null;
         });
     }

@@ -9,15 +9,29 @@ public class DialtoneAddress extends InetSocketAddress {
 
     public final String actualAddress;
     public final String alpn;
+    /** Memory-only guest password for an upcoming pre-login auth handshake (never persisted). */
+    public char[] authPassword;
+
+    public void wipeAuthPassword() {
+        if (authPassword != null) {
+            java.util.Arrays.fill(authPassword, '\0');
+            authPassword = null;
+        }
+    }
 
     public DialtoneAddress(String ticket) {
-        this(ticket, GAME_ALPN);
+        this(ticket, GAME_ALPN, null);
     }
 
     public DialtoneAddress(String ticket, String alpn) {
+        this(ticket, alpn, null);
+    }
+
+    public DialtoneAddress(String ticket, String alpn, char[] authPassword) {
         super(InetAddress.getLoopbackAddress(), 0);
         actualAddress = ticket;
         this.alpn = alpn;
+        this.authPassword = authPassword == null ? null : authPassword.clone();
     }
 
     @Override

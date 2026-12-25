@@ -2,7 +2,9 @@ package link.e4all.mixin;
 
 import link.e4all.Config;
 import link.e4all.E4allClient;
+import link.e4all.Mirror;
 import link.e4all.ScreenWidgetHelper;
+import link.e4all.servers.HostSettingsScreen;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.layouts.LinearLayout;
 import net.minecraft.client.gui.screens.Screen;
@@ -38,8 +40,14 @@ public abstract class WorldOptionsScreenMixin extends Screen {
             ScreenWidgetHelper.applyOnlineModeTooltip(button);
 
             linearLayout.addChild(button);
+
+            Button settingsButton = Button.builder(
+                    Mirror.translatable("text.e4all_minecraft.servers.button.settings"),
+                    b -> ScreenWidgetHelper.setScreen(new HostSettingsScreen(this))
+            ).width(308).build();
+            linearLayout.addChild(settingsButton);
         } catch (Throwable t) {
-            E4allClient.LOGGER.warn("[e4all] Failed to add Online Mode button to WorldOptionsScreen", t);
+            E4allClient.LOGGER.warn("[e4all] Failed to add e4all buttons to WorldOptionsScreen", t);
         }
     }
 }

@@ -45,6 +45,16 @@ public final class DialtoneTicketCache {
         put(host, null);
     }
 
+    /** Drops a cached short-code resolution, e.g. when a saved code is rebound to a new session. */
+    public static void invalidate(String host) {
+        if (host == null) return;
+        ENTRIES.remove(host);
+    }
+
+    public static void clear() {
+        ENTRIES.clear();
+    }
+
     private static void put(String host, String ticket) {
         if (host == null) return;
         if (ENTRIES.size() >= MAX_ENTRIES) {

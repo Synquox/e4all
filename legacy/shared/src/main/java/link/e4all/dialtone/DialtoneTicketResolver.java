@@ -19,12 +19,18 @@ public final class DialtoneTicketResolver {
 
     public static final class PendingTarget {
         public final String ticket;
+        public final String sessionId;
         public final boolean hasRelayFallback = false;
         public final String rawHost;
         public final int port;
 
         public PendingTarget(String ticket, boolean ignoredRelayFlag, String rawHost, int port) {
+            this(ticket, null, ignoredRelayFlag, rawHost, port);
+        }
+
+        public PendingTarget(String ticket, String sessionId, boolean ignoredRelayFlag, String rawHost, int port) {
             this.ticket = ticket;
+            this.sessionId = (sessionId == null || sessionId.trim().isEmpty()) ? null : sessionId.trim();
             this.rawHost = rawHost;
             this.port = port;
         }
@@ -86,7 +92,7 @@ public final class DialtoneTicketResolver {
         if (normalizedCode != null) {
             DialtoneTicketCache.Lookup cached = DialtoneTicketCache.fresh(normalizedCode);
             if (cached != null) {
-                return cached.hasTicket() ? new PendingTarget(cached.ticket, false, cleanHost, port) : null;
+                return cached.hasTicket() ? new PendingTarget(cached.ticket, cached.sessionId, false, cleanHost, port) : null;
             }
             if (inviteCodeServiceUrl != null && !inviteCodeServiceUrl.trim().isEmpty()) {
                 try {
@@ -106,8 +112,11 @@ public final class DialtoneTicketResolver {
                                     ticket = ticket.substring(0, hashIdx);
                                 }
                                 if (!ticket.isEmpty()) {
-                                    DialtoneTicketCache.putTicket(normalizedCode, ticket);
-                                    return new PendingTarget(ticket, false, cleanHost, port);
+                                    String sessionId = json.has("sessionId") && !json.get("sessionId").isJsonNull()
+                                            ? json.get("sessionId").getAsString()
+                                            : null;
+                                    DialtoneTicketCache.putTicket(normalizedCode, ticket, sessionId);
+                                    return new PendingTarget(ticket, sessionId, false, cleanHost, port);
                                 }
                             }
                         }

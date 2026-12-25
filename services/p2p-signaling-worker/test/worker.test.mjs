@@ -304,7 +304,7 @@ test("multi-guest peerId isolation and serverNowMs clock-skew fields", async () 
     const readyBody = await ready.json();
     assert.equal(readyBody.peerId, peerId);
     assert.ok(readyBody.serverNowMs > 0);
-    assert.equal(readyBody.punchAtMs - readyBody.serverNowMs, 400);
+    assert.equal(readyBody.punchAtMs - readyBody.serverNowMs, 1200);
   }
 
   const allRes = await worker.fetch(new Request("https://signal.test/api/v1/sessions/sess_multi/candidates?role=guest"), env);
@@ -321,4 +321,104 @@ test("multi-guest peerId isolation and serverNowMs clock-skew fields", async () 
   assert.equal(oneBody.candidates[0].host, "203.0.113.11");
   assert.equal(oneBody.signals.length, 1);
   assert.equal(oneBody.signals[0].peerId, "guest-a");
+});
+
+test("WebSocket upgrade rejects bad role, bad peerId, and missing Upgrade header", async () => {
+  const { env } = createTestEnv();
+
+  const noRole = await worker.fetch(new Request("https://signal.test/api/v1/sessions/ws_chk_1/ws"), env);
+  assert.equal(noRole.status, 400);
+  assert.equal((await noRole.json()).error, "role_query_required");
+
+  const badPeer = await worker.fetch(
+    new Request("https://signal.test/api/v1/sessions/ws_chk_1/ws?role=host&peerId=bad!id"),
+    env
+  );
+  assert.equal(badPeer.status, 400);
+  assert.equal((await badPeer.json()).error, "invalid_peer_id");
+
+  const noUpgrade = await worker.fetch(
+    new Request("https://signal.test/api/v1/sessions/ws_chk_1/ws?role=host&peerId=p_ok"),
+    env
+  );
+  assert.equal(noUpgrade.status, 426);
+  assert.equal((await noUpgrade.json()).error, "upgrade_required");
+});
+
+test("WebSocket handles plural candidates, ping/pong, invalid JSON, oversize, and close", async () => {
+  const { env, objects } = createTestEnv({ MAX_WS_MESSAGE_BYTES: "256" });
+  const instance = env.SIGNALING_STORE.get("ws_sess_2");
+  const entry = objects.get("ws_sess_2");
+
+  const hostWs = createFakeSocket({ sessionId: "ws_sess_2", role: "host", peerId: "h_1", clientIp: "198.51.100.20", lastSeq: 0 });
+  const guestWs = createFakeSocket({ sessionId: "ws_sess_2", role: "guest", peerId: "g_1", clientIp: "198.51.100.21", lastSeq: 0 });
+  entry.sockets.set(hostWs, "host");
+  entry.sockets.set(guestWs, "guest");
+
+  await instance.webSocketMessage(hostWs, "{not-json");
+  assert.equal(hostWs.sent.at(-1).error, "invalid_json");
+
+  await instance.webSocketMessage(hostWs, JSON.stringify({ type: "ping", pad: "x".repeat(300) }));
+  assert.equal(hostWs.sent.at(-1).error, "payload_too_large");
+
+  await instance.webSocketMessage(hostWs, JSON.stringify({ type: "ping", seq: 1 }));
+  assert.equal(hostWs.sent.at(-1).type, "pong");
+  assert.ok(hostWs.sent.at(-1).serverNowMs > 0);
+
+  await instance.webSocketMessage(hostWs, JSON.stringify({
+    type: "candidates",
+    seq: 2,
+    candidates: [{ type: "IPV4_STUN", host: "203.0.113.55", port: 44444 }],
+  }));
+  assert.equal(hostWs.sent.at(-1).type, "ack");
+  assert.equal(hostWs.sent.at(-1).stored, 1);
+  assert.equal(guestWs.sent.at(-1).type, "candidates");
+  assert.equal(guestWs.sent.at(-1).fromRole, "host");
+  assert.equal(guestWs.sent.at(-1).candidates[0].port, 44444);
+
+  await instance.webSocketMessage(guestWs, JSON.stringify({
+    type: "candidates",
+    seq: 1,
+    candidates: [{ type: "IPV4_PUBLIC", host: "0.0.0.0", port: 1234 }],
+  }));
+  assert.equal(guestWs.sent.at(-1).error, "no_valid_candidates");
+
+  // Replayed/decreasing sequence number rejected
+  await instance.webSocketMessage(hostWs, JSON.stringify({ type: "ping", seq: 2 }));
+  assert.equal(hostWs.sent.at(-1).error, "replayed_sequence");
+
+  await instance.webSocketClose(hostWs);
+});
+
+test("HTTP guest ready/candidates broadcasts to connected host WebSocket", async () => {
+  const { env, objects } = createTestEnv();
+  const instance = env.SIGNALING_STORE.get("ws_bridge_1");
+  const entry = objects.get("ws_bridge_1");
+
+  const hostWs = createFakeSocket({ sessionId: "ws_bridge_1", role: "host", peerId: "h_1", clientIp: "198.51.100.30", lastSeq: 0 });
+  entry.sockets.set(hostWs, "host");
+
+  const post = await worker.fetch(new Request("https://signal.test/api/v1/sessions/ws_bridge_1/candidates", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      role: "guest",
+      peerId: "g_9",
+      candidates: [{ type: "IPV4_STUN", host: "203.0.113.99", port: 51234 }],
+    }),
+  }), env);
+  assert.equal(post.status, 200);
+  assert.equal(hostWs.sent.at(-1).type, "candidates");
+  assert.equal(hostWs.sent.at(-1).peerId, "g_9");
+
+  const ready = await worker.fetch(new Request("https://signal.test/api/v1/sessions/ws_bridge_1/ready", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ role: "guest", peerId: "g_9" }),
+  }), env);
+  assert.equal(ready.status, 200);
+  assert.equal(hostWs.sent.at(-1).type, "punch_at");
+  assert.equal(hostWs.sent.at(-1).fromRole, "guest");
+  assert.equal(hostWs.sent.at(-1).peerId, "g_9");
+  assert.ok(instance);
 });

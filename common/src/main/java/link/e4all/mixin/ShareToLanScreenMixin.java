@@ -13,6 +13,8 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 public abstract class ShareToLanScreenMixin extends Screen {
     @Unique
     private Object e4all$button = null;
+    @Unique
+    private Object e4all$settingsButton = null;
 
     protected ShareToLanScreenMixin(Component component) {
         super(component);
@@ -21,10 +23,12 @@ public abstract class ShareToLanScreenMixin extends Screen {
     @Inject(method = {"init", "method_25426", "m_7856_"}, at = @At("TAIL"), require = 0, remap = false)
     private void e4all$onInit(CallbackInfo ci) {
         this.e4all$button = ScreenWidgetHelper.updateOrCreateOnlineModeButton(this, this.e4all$button, "ShareToLanScreen");
+        this.e4all$settingsButton = ScreenWidgetHelper.updateOrCreateServerSettingsButton(this, this.e4all$settingsButton, "ShareToLanScreen");
     }
 
     @Inject(method = {"repositionElements", "method_48413"}, at = @At("TAIL"), require = 0, remap = false)
     private void e4all$onReposition(CallbackInfo ci) {
         this.e4all$button = ScreenWidgetHelper.updateOrCreateOnlineModeButton(this, this.e4all$button, "ShareToLanScreen");
+        this.e4all$settingsButton = ScreenWidgetHelper.updateOrCreateServerSettingsButton(this, this.e4all$settingsButton, "ShareToLanScreen");
     }
 }

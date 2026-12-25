@@ -1,6 +1,6 @@
 modLoader = "javafml"
 loaderVersion = "*"
-license = "MIT"
+license = "LGPL-3.0-or-later"
 
 [[mods]]
 modId = "e4all"

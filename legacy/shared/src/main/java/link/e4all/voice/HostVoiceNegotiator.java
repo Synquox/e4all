@@ -50,8 +50,8 @@ public final class HostVoiceNegotiator {
     private static final long NEGOTIATION_TTL_MS = 60000L;
     private static final int MAX_TICKET_POLL_ATTEMPTS = 10;
     private static final int VOICE_STUN_TIMEOUT_MS = 1500;
-    private static final int VOICE_PUNCH_DURATION_MS = 3500;
-    private static final int VOICE_PUNCH_INTERVAL_MS = 40;
+    private static final int VOICE_PUNCH_DURATION_MS = 8000;
+    private static final int VOICE_PUNCH_INTERVAL_MS = 50;
     static final String[] DEFAULT_STUN_SERVERS = new String[]{
             "stun.l.google.com:19302",
             "stun.cloudflare.com:3478"
@@ -246,7 +246,6 @@ public final class HostVoiceNegotiator {
 
     private void pollTicketAndSendOffer(final UUID playerUuid, final String playerName, final int attempt) {
         String ticket = refreshVoiceTicket();
-        // Wait for the endpoint address before sending the offer.
         if (ticket != null && !ticket.isEmpty()) {
             dispatchOffer(playerUuid, playerName, VoiceControl.TRANSPORT_DIALTONE, ticket, null);
             return;
@@ -259,7 +258,6 @@ public final class HostVoiceNegotiator {
     }
 
     private String refreshVoiceTicket() {
-        // Use the current address so fresh offers include available relay routes.
         DialtoneServerChannel ch = voiceServerChannel;
         if (ch != null && ch.isActive() && ch.getEndpoint() != null) {
             String addr = ch.getEndpoint().address();

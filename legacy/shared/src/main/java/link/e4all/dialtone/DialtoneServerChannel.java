@@ -14,6 +14,7 @@ import org.tinylog.TaggedLogger;
 
 import java.net.SocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public class DialtoneServerChannel extends AbstractServerChannel {
     private static final TaggedLogger LOGGER = Logger.tag("e4all_legacy");
@@ -41,6 +42,7 @@ public class DialtoneServerChannel extends AbstractServerChannel {
     Endpoint endpoint;
     Thread dispatcher;
     volatile boolean closed = false;
+    private final AtomicBoolean acceptInFlight = new AtomicBoolean(false);
     boolean voiceMode = false;
 
     @Override
@@ -167,11 +169,22 @@ public class DialtoneServerChannel extends AbstractServerChannel {
         if (endpoint == null || closed) {
             return;
         }
-        endpoint.accept().thenAccept(preconn -> {
+        if (!acceptInFlight.compareAndSet(false, true)) {
+            return;
+        }
+        final Endpoint activeEndpoint = endpoint;
+        activeEndpoint.accept().thenAccept(preconn -> {
+            acceptInFlight.set(false);
             if (closed) {
+                preconn.thenAccept(conn -> {
+                    try {
+                        conn.close(0, new byte[0]);
+                    } catch (Throwable ignored) {
+                    }
+                });
                 return;
             }
-            LOGGER.info("preconn accepted, dialtone child registered");
+            LOGGER.debug("preconn accepted, dialtone child registered");
             final DialtoneChannel channel = new DialtoneChannel(this);
             eventLoop().execute(() -> {
                 if (closed) {
@@ -189,7 +202,7 @@ public class DialtoneServerChannel extends AbstractServerChannel {
                 }
             });
             preconn.thenAccept(conn -> {
-                if (closed) {
+                if (closed || channel.closed) {
                     try {
                         conn.close(0, new byte[0]);
                     } catch (Throwable ignored) {
@@ -226,6 +239,7 @@ public class DialtoneServerChannel extends AbstractServerChannel {
                 return null;
             });
         }).exceptionally(e -> {
+            acceptInFlight.set(false);
             if (!closed) {
                 eventLoop().execute(() -> pipeline().fireExceptionCaught(e));
             }

@@ -64,11 +64,8 @@ public class ServerNameResolverMixin {
             }
             String normalizedCode = ConnectionCode.normalizeShortCode(rawHost.trim());
             if (normalizedCode != null) {
-                DialtoneTicketCache.Lookup cached = DialtoneTicketCache.fresh(normalizedCode);
-                if (cached != null && cached.hasTicket()) {
-                    e4all$smuggleTicket(serverAddress, cached.ticket);
-                    return Optional.of(serverAddress);
-                }
+                // Always resolve fresh: a saved code can be rebound to a new P2P session and an
+                // offline code must never resolve an old ticket from a stale cache.
                 String inviteUrl = "";
                 try {
                     inviteUrl = Config.INSTANCE.inviteCodeServiceUrl.value();
@@ -79,6 +76,9 @@ public class ServerNameResolverMixin {
                         String resolvedLongCode = client.resolveInvite(normalizedCode);
                         ConnectionCode.Parsed parsed = ConnectionCode.parse(resolvedLongCode);
                         if (parsed.kind() == ConnectionCode.Kind.LONG_DIRECT && parsed.irohTicket() != null) {
+                            if (!parsed.candidates().isEmpty()) {
+                                link.e4all.p2p.ConnectionDiagnostics.recordHostCandidates(parsed.irohTicket(), parsed.candidates());
+                            }
                             DialtoneTicketCache.putTicket(normalizedCode, parsed.irohTicket());
                             e4all$smuggleTicket(serverAddress, parsed.irohTicket());
                             return Optional.of(serverAddress);
@@ -125,6 +125,9 @@ public class ServerNameResolverMixin {
         }
         ConnectionCode.Parsed parsed = ConnectionCode.parse(cleanHost);
         if (parsed.kind() == ConnectionCode.Kind.LONG_DIRECT && parsed.irohTicket() != null && !parsed.irohTicket().isBlank()) {
+            if (!parsed.candidates().isEmpty()) {
+                link.e4all.p2p.ConnectionDiagnostics.recordHostCandidates(parsed.irohTicket(), parsed.candidates());
+            }
             if (parsed.errorMessage() != null) {
                 E4allClient.LOGGER.warn("e4all: {}", parsed.errorMessage());
             }

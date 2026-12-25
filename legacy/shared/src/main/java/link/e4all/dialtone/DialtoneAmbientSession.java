@@ -50,24 +50,28 @@ public class DialtoneAmbientSession {
                 new byte[][]{DialtoneAddress.GAME_ALPN.getBytes(StandardCharsets.UTF_8)},
                 DialtoneRelayMap.getRelayMap());
         Thread createdDispatcher = new Thread(() -> {
-            while (endpoint == createdEndpoint) {
-                try {
-                    Runnable polled = createdEndpoint.pollCallbackLoop();
-                    if (polled != null) {
-                        polled.run();
-                    }
-                } catch (NativeException e) {
-                    if (endpoint != createdEndpoint) {
+            try {
+                while (endpoint == createdEndpoint) {
+                    try {
+                        Runnable polled = createdEndpoint.pollCallbackLoop();
+                        if (polled != null) {
+                            polled.run();
+                        }
+                    } catch (NativeException e) {
+                        if (endpoint != createdEndpoint) {
+                            break;
+                        }
+                        LOGGER.error(e, "poll exc, stopping");
                         break;
+                    } catch (Throwable e) {
+                        if (endpoint != createdEndpoint) {
+                            break;
+                        }
+                        LOGGER.error(e, "poll exc, continuing");
                     }
-                    LOGGER.error(e, "poll exc, stopping");
-                    throw e;
-                } catch (Throwable e) {
-                    if (endpoint != createdEndpoint) {
-                        break;
-                    }
-                    LOGGER.error(e, "poll exc, continuing");
                 }
+            } finally {
+                cleanupDeadDispatcher(createdEndpoint);
             }
         }, "Dialtone Session Dispatcher");
         createdDispatcher.setDaemon(true);
@@ -75,6 +79,19 @@ public class DialtoneAmbientSession {
         this.dispatcher = createdDispatcher;
         createdDispatcher.start();
         return createdEndpoint;
+    }
+
+    private synchronized void cleanupDeadDispatcher(Endpoint failedEndpoint) {
+        if (this.endpoint != failedEndpoint) {
+            return;
+        }
+        this.endpoint = null;
+        this.dispatcher = null;
+        try {
+            failedEndpoint.close();
+        } catch (Throwable t) {
+            LOGGER.debug(t, "Error closing failed DialtoneAmbientSession endpoint");
+        }
     }
 
     public synchronized void stop() {

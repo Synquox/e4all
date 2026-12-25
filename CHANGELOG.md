@@ -3,13 +3,24 @@
 
 ## 3.0.0
 
-* Switched to direct-only P2P (no relays or proxies).
-* Added optional Cloudflare Workers for invite codes and signaling (`services/`).
-* Added the **e4all Join** screen in Multiplayer with Short Invite Code (`XXXX-XXXX`) and Long Connection Code (`v1_...`) inputs + paste buttons.
-* Long Connection Codes include direct IPv4/IPv6/LAN candidates and work offline without any backend.
-* Added config options for the optional backends (`inviteCodeServiceUrl`, `signalingServiceUrl`, `inviteCodeTtlSeconds`, `backendRequestTimeoutMs`, `backendMaxRetries`, `debugLogging`).
-* Added 26.4.1 support for Fabric, NeoForge, and Forge, plus Forge 26.4 support.
-* Added Italian (`it_it`) and Venetian (`vec_it`) translations (thanks @ToastedPotat).
+* Switched to direct-only P2P (no more relays, brokers, or relay fallback). Both host and guests need e4all installed now.
+* Added optional Cloudflare Workers for short invite codes and signaling (`services/`). Game traffic never goes through them.
+* Added Long Connection Codes (`v1_...`) with direct IPv4/IPv6/LAN candidates that work offline without any backend. Chat now shows `v1... (click to copy)` instead of flooding the chat box.
+* Added the e4all Join screen in Multiplayer with Short Invite Code (`XXXX-XXXX`) and Long Connection Code (`v1_...`) inputs + paste buttons.
+* Added STUN discovery, UPnP/NAT-PMP/PCP port mapping, and coordinated UDP hole punching (also for Simple Voice Chat).
+* Natives are now bundled directly in the jar instead of downloaded at runtime (with SHA-256 verification and glibc/musl/bionic checks). Android ARM64 now has bundled iroh natives for direct P2P.
+* Removed the external `iroh-java` dependency and vendored the bindings.
+* Added Minecraft 26.4.1 support for Fabric, NeoForge, and Forge, plus Forge 26.4 support.
+* Added Minecraft 1.7.10 legacy support (Forge, Legacy Fabric, Ornithe) with Online Mode, UUID Fixer, P2P, SVC, and commands.
+* Dropped the `legacy-fabric-api` requirement on legacy 1.8.9/1.12.2 Fabric and removed `cloudflared` from 1.12.2.
+* Reworked `/e4all doctor` to drop relay/broker checks and show bundled native and direct-network info instead.
+* Replaced the old relay/broker config options with backend, STUN, UPnP/NAT-PMP/PCP, DHT (off by default), and direct timeout options.
+* Added Italian (`it_it`) and Venetian (`vec_it`) translations (thanks @ToastedPotat) and updated English/German text.
+* Added the e4all server settings: optional password protection, saved short invite codes (up to 30days saved) and MOTD settings. Icons aren't supported yet or will not get added altogether.
+* Reworked guest joins to **Direct First with automatic signaling coordination**: guests attempt a direct connection immediately and only start signaling preparation asynchronously after a definite retryable direct failure or after the provisional `directFirstSignalingThresholdMs` (default `2000` ms) while keeping the running direct attempt alive. No new mandatory settings are required.
+* Shared per-attempt join budget (`directConnectTimeoutMs * 2`) with at most one automatic signaling-assisted additional run; manual retries get a fresh budget. Password/auth, invalid/expired code, deliberate refusal, incompatibility, and cancellation failures never trigger automatic signaling fallback.
+* Switched host signaling to a long-lived WebSocket (`/api/v1/sessions/{id}/ws?role=host&peerId=...`) with bounded exponential reconnects and incompatible-worker detection instead of HTTP polling. Legacy HTTP signaling endpoints and invite-code behavior remain preserved for released clients, and Long Connection Codes (`v1_...`) continue working without either worker.
+* Forwarded `ConnectScreen` cancellation (`channelFuture.cancel` / `connect.aborted`) to the join orchestrator and isolated per-ticket password storage in `PendingPasswordAuth`.
 
 
 ## 2.6.1-beta
