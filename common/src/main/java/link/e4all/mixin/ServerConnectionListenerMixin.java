@@ -71,6 +71,9 @@ public abstract class ServerConnectionListenerMixin {
             } else {
                 link.e4all.E4allClient.LOGGER.warn("e4all: bundled desktop iroh native is unavailable, direct P2P hosting disabled: {}",
                         link.e4all.natives.BundledNatives.lastError());
+                if (link.e4all.Agnos.isClient()) {
+                    link.e4all.natives.BundledNatives.notifyUnavailable();
+                }
             }
             return;
         }

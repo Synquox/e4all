@@ -397,6 +397,34 @@ public final class BundledNatives {
         return cause.getClass().getSimpleName() + (message == null || message.isBlank() ? "" : ": " + message);
     }
 
+    public static boolean isPolicyBlocked() {
+        String err = lastError;
+        if (err == null || err.isEmpty() || err.equals("none")) return false;
+        String lower = err.toLowerCase(Locale.ROOT);
+        return lower.contains("application control")
+                || lower.contains("anwendungssteuerungsrichtlinie")
+                || lower.contains("code integrity")
+                || lower.contains("device guard")
+                || lower.contains("applocker")
+                || lower.contains("app locker");
+    }
+
+    public static void notifyUnavailable() {
+        if (loaded) return;
+        boolean android = AndroidDetector.isAndroid();
+        if (android && !AndroidPlatform.isSupported(AndroidPlatform.abi())) {
+            notifyOnce(MirrorText.androidUnsupported(AndroidPlatform.abi()));
+        } else if (android) {
+            notifyOnce(MirrorText.androidUnavailable());
+        } else if (isPolicyBlocked()) {
+            notifyOnce(link.e4all.Mirror.literal(
+                    "e4all: Windows Application Control / Smart App Control blocked the unsigned native library. "
+                            + "Direct P2P hosting is disabled. Run /e4all doctor for details."));
+        } else {
+            notifyOnce(MirrorText.desktopUnavailable());
+        }
+    }
+
     private static void notifyOnce(net.minecraft.network.chat.Component message) {
         if (userNotified) return;
         try {
