@@ -38,6 +38,8 @@
     "ClientHandshakePacketListenerImplMixin",
     "IntegratedServerPauseMixin",
     "JoinMultiplayerScreenMixin",
+    "LegacyScreenRenderGuiMixin",
+    "LegacyScreenRenderPoseMixin",
     "MultiplayerOptionsScreenMixin",
     "ServerAddressMixin",
     "ServerNameResolverMixin",

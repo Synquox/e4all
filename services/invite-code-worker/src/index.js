@@ -3,6 +3,7 @@ const CODE_GENERATION_ATTEMPTS = 5;
 const SESSION_ID_RE = /^[a-zA-Z0-9_-]{6,64}$/;
 const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
 const TOMBSTONE_GRACE_MS = 10 * 60_000; // keep expired marker briefly for 410 Gone responses
+const CLEANUP_BATCH_MS = 6 * 60 * 60_000; // batch invite cleanup into ~6h alarm boundaries
 const SECONDS_PER_DAY = 86_400;
 const MAX_SAVED_TTL_SECONDS = 30 * SECONDS_PER_DAY;
 const MAX_SESSION_TTL_SECONDS = SECONDS_PER_DAY;
@@ -62,6 +63,10 @@ export function normalizeCode(raw) {
 }
 
 export function shardNameForCode(code) {
+  return `shard:${code[0]}`;
+}
+
+export function legacyShardNameForCode(code) {
   return `shard:${code.slice(0, 2)}`;
 }
 
@@ -187,6 +192,7 @@ export class InviteStore {
     this.ctx = ctx;
     this.env = env;
     this.sql = ctx.storage.sql;
+    this.rateLimits = new Map();
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS invites (
         code TEXT PRIMARY KEY,
@@ -199,9 +205,9 @@ export class InviteStore {
         metadata_json TEXT NOT NULL DEFAULT '{}',
         lease_expires_at INTEGER,
         icon_version TEXT,
-        icon_mime TEXT
+        icon_mime TEXT,
+        request_id TEXT
       );
-      CREATE INDEX IF NOT EXISTS idx_invites_expires_at ON invites(expires_at);
       CREATE TABLE IF NOT EXISTS invite_icons (
         code TEXT PRIMARY KEY,
         mime TEXT NOT NULL,
@@ -209,17 +215,10 @@ export class InviteStore {
         sha256 TEXT NOT NULL,
         updated_at INTEGER NOT NULL
       );
-      CREATE TABLE IF NOT EXISTS rate_limits (
-        bucket TEXT PRIMARY KEY,
-        count INTEGER NOT NULL,
-        reset_at INTEGER NOT NULL
-      );
-      CREATE INDEX IF NOT EXISTS idx_rate_limits_reset_at ON rate_limits(reset_at);
       CREATE TABLE IF NOT EXISTS saved_code_quota (
         code TEXT PRIMARY KEY,
         expires_at INTEGER NOT NULL
       );
-      CREATE INDEX IF NOT EXISTS idx_saved_code_quota_expires_at ON saved_code_quota(expires_at);
     `);
     // Additive migration for databases created by the original service.
     for (const stmt of [
@@ -228,6 +227,7 @@ export class InviteStore {
       "ALTER TABLE invites ADD COLUMN lease_expires_at INTEGER",
       "ALTER TABLE invites ADD COLUMN icon_version TEXT",
       "ALTER TABLE invites ADD COLUMN icon_mime TEXT",
+      "ALTER TABLE invites ADD COLUMN request_id TEXT",
     ]) {
       try {
         this.sql.exec(stmt);
@@ -247,43 +247,67 @@ export class InviteStore {
     }
   }
 
+  async scheduleInviteCleanupAlarm(targetMs) {
+    const boundary = Math.ceil(targetMs / CLEANUP_BATCH_MS) * CLEANUP_BATCH_MS;
+    await this.scheduleCleanupAlarm(boundary);
+  }
+
   cleanup(now) {
     this.sql.exec("DELETE FROM invites WHERE expires_at <= ?", now - TOMBSTONE_GRACE_MS);
     this.sql.exec("DELETE FROM invite_icons WHERE code NOT IN (SELECT code FROM invites)");
-    this.sql.exec("DELETE FROM rate_limits WHERE reset_at <= ?", now);
     this.sql.exec("DELETE FROM saved_code_quota WHERE expires_at <= ?", now);
   }
 
   async alarm() {
     const now = Date.now();
     this.cleanup(now);
-    const nextRows = this.sql
+    let nextAlarm = null;
+
+    const inviteRows = this.sql
       .exec("SELECT MIN(expires_at) AS next_exp FROM invites")
       .toArray();
-    const nextExp = nextRows[0]?.next_exp;
-    if (nextExp != null) {
-      await this.scheduleCleanupAlarm(Number(nextExp) + TOMBSTONE_GRACE_MS + 1000);
+    const nextInviteExp = inviteRows[0]?.next_exp;
+    if (nextInviteExp != null) {
+      const boundary = Math.ceil((Number(nextInviteExp) + TOMBSTONE_GRACE_MS + 1000) / CLEANUP_BATCH_MS) * CLEANUP_BATCH_MS;
+      nextAlarm = boundary;
+    }
+
+    const quotaRows = this.sql
+      .exec("SELECT MIN(expires_at) AS next_exp FROM saved_code_quota")
+      .toArray();
+    const nextQuotaExp = quotaRows[0]?.next_exp;
+    if (nextQuotaExp != null) {
+      const quotaAlarm = Number(nextQuotaExp);
+      if (nextAlarm == null || quotaAlarm < nextAlarm) {
+        nextAlarm = quotaAlarm;
+      }
+    }
+
+    if (nextAlarm != null && this.ctx?.storage?.setAlarm) {
+      try {
+        await this.ctx.storage.setAlarm(nextAlarm);
+      } catch {
+      }
     }
   }
 
   checkRateLimit(bucket, limit, now) {
     const windowMs = 60_000;
-    const rows = this.sql
-      .exec("SELECT count, reset_at FROM rate_limits WHERE bucket = ?", bucket)
-      .toArray();
-    if (rows.length === 0 || Number(rows[0].reset_at) <= now) {
-      const resetAt = now + windowMs;
-      this.sql.exec(
-        "INSERT OR REPLACE INTO rate_limits (bucket, count, reset_at) VALUES (?, ?, ?)",
-        bucket, 1, resetAt
-      );
+    if (this.rateLimits.size > 1000) {
+      for (const [key, entry] of this.rateLimits) {
+        if (entry.resetAt <= now) this.rateLimits.delete(key);
+      }
+    }
+    const entry = this.rateLimits.get(bucket);
+    if (!entry || entry.resetAt <= now) {
+      this.rateLimits.set(bucket, { count: 1, resetAt: now + windowMs });
       return { allowed: true, retryAfterSec: 0 };
     }
-    if (Number(rows[0].count) >= limit) {
-      const retryAfterSec = Math.max(1, Math.ceil((Number(rows[0].reset_at) - now) / 1000));
+    if (entry.count >= limit) {
+      const retryAfterSec = Math.max(1, Math.ceil((entry.resetAt - now) / 1000));
       return { allowed: false, retryAfterSec };
     }
-    this.sql.exec("UPDATE rate_limits SET count = count + 1 WHERE bucket = ?", bucket);
+    entry.count += 1;
     return { allowed: true, retryAfterSec: 0 };
   }
 
@@ -301,7 +325,7 @@ export class InviteStore {
     return this.sql
       .exec(
         `SELECT invite, session_id, created_at, expires_at, mode, metadata_json, lease_expires_at,
-                delete_token_hash, icon_version, icon_mime
+                delete_token_hash, icon_version, icon_mime, request_id
          FROM invites WHERE code = ?`,
         code
       )
@@ -328,7 +352,6 @@ export class InviteStore {
   async fetch(request) {
     const url = new URL(request.url);
     const now = Date.now();
-    this.cleanup(now);
 
     if (request.method === "POST" && url.pathname === "/internal/ratelimit") {
       let body;
@@ -340,8 +363,82 @@ export class InviteStore {
       const bucket = typeof body?.bucket === "string" ? body.bucket : "default";
       const limit = Math.max(1, Number(body?.limit || 30));
       const result = this.checkRateLimit(bucket, limit, now);
-      await this.scheduleCleanupAlarm(now + 120_000);
       return json(result, result.allowed ? 200 : 429, this.env);
+    }
+
+    if (request.method === "POST" && url.pathname === "/internal/guard/create") {
+      let body;
+      try {
+        body = await request.json();
+      } catch {
+        return json({ allowed: false, error: "invalid_json" }, 400, this.env);
+      }
+      const ipHash = typeof body?.clientIpHash === "string" ? body.clientIpHash : "";
+      const bucket = typeof body?.bucket === "string" && body.bucket
+        ? body.bucket
+        : `create:${ipHash}`;
+      const limit = Math.max(1, Number(body?.limit || 30));
+      const rl = this.checkRateLimit(bucket, limit, now);
+      if (!rl.allowed) {
+        const retryAfterSec = rl.retryAfterSec;
+        return json({
+          error: "rate_limited",
+          message: "Too many requests. Please wait before retrying.",
+          retryAfterSec,
+        }, 429, this.env, { "Retry-After": String(retryAfterSec) });
+      }
+      if (body?.mode === "saved") {
+        const code = normalizeCode(body?.code);
+        const expiresAt = Number(body?.expiresAt || 0);
+        const max = Math.max(1, Number(body?.maxSaved || 3));
+        if (!code || !Number.isFinite(expiresAt) || expiresAt <= now) {
+          return json({ error: "invalid_saved_quota_payload" }, 400, this.env);
+        }
+        const rows = this.sql
+          .exec(
+            "SELECT COUNT(*) AS cnt FROM saved_code_quota WHERE expires_at > ? AND code != ?",
+            now, code
+          )
+          .toArray();
+        const active = Number(rows[0]?.cnt || 0);
+        if (active >= max) {
+          return json({
+            error: "saved_code_limit_reached",
+            message: `Maximum of ${max} saved codes reached. Reuse an existing code or use a session code.`,
+            active,
+            max,
+            maxSavedCodes: max,
+          }, 429, this.env);
+        }
+        const existingRows = this.sql
+          .exec("SELECT expires_at FROM saved_code_quota WHERE code = ?", code)
+          .toArray();
+        const existingExpiresAt = existingRows[0]?.expires_at;
+        if (existingExpiresAt != null && Number(existingExpiresAt) > now) {
+          return json({ allowed: true, quotaRecorded: false, active: active + 1, max }, 200, this.env);
+        }
+        this.sql.exec(
+          "INSERT OR REPLACE INTO saved_code_quota (code, expires_at) VALUES (?, ?)",
+          code, expiresAt
+        );
+        await this.scheduleCleanupAlarm(expiresAt);
+        return json({ allowed: true, quotaRecorded: true, active: active + 1, max }, 200, this.env);
+      }
+      return json({ allowed: true, quotaRecorded: false }, 200, this.env);
+    }
+
+    if (request.method === "POST" && url.pathname === "/internal/quota/saved/release") {
+      let body;
+      try {
+        body = await request.json();
+      } catch {
+        return json({ released: false }, 400, this.env);
+      }
+      const code = normalizeCode(body?.code);
+      if (code) {
+        this.sql.exec("DELETE FROM saved_code_quota WHERE code = ?", code);
+      }
+      return json({ released: Boolean(code) }, 200, this.env);
     }
 
     if (request.method === "POST" && url.pathname === "/internal/quota/saved/check") {
@@ -388,32 +485,156 @@ export class InviteStore {
       const code = normalizeCode(body?.code);
       if (!code) return json({ error: "invalid_code_format" }, 400, this.env);
 
-      const existing = this.sql
-        .exec("SELECT expires_at FROM invites WHERE code = ?", code)
-        .toArray();
-      if (existing.length > 0 && Number(existing[0].expires_at) > now) {
+      const invite = typeof body.invite === "string" ? body.invite.trim() : "";
+      const maxInviteLen = Number(this.env.MAX_INVITE_LENGTH || 8192);
+      if (!validateInvitePayload(invite, maxInviteLen)) {
+        return json({ error: "invalid_invite_payload" }, 400, this.env);
+      }
+      let sessionId = null;
+      if (body.sessionId != null && body.sessionId !== "") {
+        if (!validateSessionId(body.sessionId)) return json({ error: "invalid_session_id" }, 400, this.env);
+        sessionId = body.sessionId;
+      }
+      const deleteTokenHash = body.deleteTokenHash;
+      if (typeof deleteTokenHash !== "string" || !/^[0-9a-f]{64}$/.test(deleteTokenHash)) {
+        return json({ error: "invalid_delete_token_hash" }, 400, this.env);
+      }
+      let requestId = null;
+      if (body.requestId != null) {
+        if (
+          typeof body.requestId !== "string" ||
+          !body.requestId.trim() ||
+          body.requestId.trim().length > 128 ||
+          CONTROL_CHAR_RE.test(body.requestId)
+        ) {
+          return json({ error: "invalid_request_id" }, 400, this.env);
+        }
+        requestId = body.requestId.trim();
+      }
+      const ttlInput = Number(body.ttlSeconds);
+      const defaultTtl = Number(this.env.DEFAULT_TTL_SECONDS || 3600);
+      const maxSessionTtl = Number(this.env.MAX_TTL_SECONDS || MAX_SESSION_TTL_SECONDS);
+      const maxSavedTtl = Number(this.env.MAX_SAVED_TTL_SECONDS || MAX_SAVED_TTL_SECONDS);
+      const mode = body.mode === "saved" ? "saved" : "session";
+      const maxTtl = mode === "saved" ? maxSavedTtl : maxSessionTtl;
+      const ttlSeconds = clampInt(Number.isFinite(ttlInput) ? ttlInput : defaultTtl, 60, Math.max(60, maxTtl), Math.max(60, maxTtl));
+      const expiresAt = now + ttlSeconds * 1000;
+      let mjson;
+      if (typeof body.metadataJson === "string") {
+        if (body.metadataJson.length > 2048) return json({ error: "metadata_too_large" }, 400, this.env);
+        mjson = body.metadataJson;
+      } else {
+        mjson = metadataJson(body.metadata);
+      }
+      let leaseExpiresAt = now + DEFAULT_LEASE_SECONDS * 1000;
+      if (body.leaseExpiresAt != null) {
+        const parsedLease = Number(body.leaseExpiresAt);
+        if (!Number.isFinite(parsedLease)) return json({ error: "invalid_lease" }, 400, this.env);
+        leaseExpiresAt = Math.min(now + 43_200_000, Math.max(now, parsedLease));
+      }
+
+      const existing = this.readRow(code);
+      if (existing && Number(existing.expires_at) > now) {
+        const ownRetry = Boolean(requestId) && existing.request_id === requestId && existing.delete_token_hash === deleteTokenHash;
+        if (ownRetry) {
+          return json({
+            code,
+            sessionId: existing.session_id || null,
+            createdAt: Number(existing.created_at),
+            expiresAt: Number(existing.expires_at),
+            ttlSeconds: Math.max(60, Math.round((Number(existing.expires_at) - Number(existing.created_at)) / 1000)),
+            mode: existing.mode || "session",
+            leaseExpiresAt: existing.lease_expires_at == null ? null : Number(existing.lease_expires_at),
+            requestId,
+            idempotent: true,
+          }, 200, this.env);
+        }
         return json({ error: "code_collision" }, 409, this.env);
       }
 
-      const invite = body.invite;
-      const sessionId = body.sessionId || null;
-      const deleteTokenHash = body.deleteTokenHash;
-      const ttlSeconds = Number(body.ttlSeconds);
-      const expiresAt = now + ttlSeconds * 1000;
-      const mode = body.mode === "saved" ? "saved" : "session";
-      const mjson = typeof body.metadataJson === "string" ? body.metadataJson : metadataJson(body.metadata);
-      const leaseExpiresAt = body.leaseExpiresAt == null ? now + DEFAULT_LEASE_SECONDS * 1000 : Number(body.leaseExpiresAt);
+      let quotaReserved = false;
+      const clientIpHash = typeof body.clientIpHash === "string" && /^[0-9a-f]{16,64}$/.test(body.clientIpHash)
+        ? body.clientIpHash
+        : null;
+      if (clientIpHash) {
+        const guardStub = this.env.INVITE_STORE.get(this.env.INVITE_STORE.idFromName(`rl:${clientIpHash}`));
+        const guardResp = await guardStub.fetch(new Request("https://internal/internal/guard/create", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            clientIpHash,
+            bucket: `create:${clientIpHash}`,
+            limit: Number(this.env.CREATE_RATE_LIMIT_PER_MINUTE || this.env.RATE_LIMIT_PER_MINUTE || 30),
+            mode,
+            code,
+            expiresAt,
+            maxSaved: Number(this.env.MAX_SAVED_CODES_PER_IP || 3),
+          }),
+        }));
+        const guardData = await guardResp.json().catch(() => ({}));
+        if (!guardResp.ok) {
+          const error = guardData?.error || "create_guard_failed";
+          const extra = guardData?.retryAfterSec != null
+            ? { "Retry-After": String(guardData.retryAfterSec) }
+            : {};
+          return json(guardData && typeof guardData === "object" ? guardData : { error }, guardResp.status, this.env, extra);
+        }
+        quotaReserved = mode === "saved" && Boolean(guardData?.quotaRecorded);
+      } else if (mode === "saved") {
+        const max = Number(this.env.MAX_SAVED_CODES_PER_IP || 3);
+        const rows = this.sql
+          .exec("SELECT COUNT(*) AS cnt FROM saved_code_quota WHERE expires_at > ? AND code != ?", now, code)
+          .toArray();
+        const active = Number(rows[0]?.cnt || 0);
+        if (active >= max) {
+          return json({
+            error: "saved_code_limit_reached",
+            message: `Maximum of ${max} saved codes reached. Reuse an existing code or use a session code.`,
+            active,
+            max,
+            maxSavedCodes: max,
+          }, 429, this.env);
+        }
+      }
+
+      const raced = this.readRow(code);
+      if (raced && Number(raced.expires_at) > now) {
+        const ownRetry = Boolean(requestId) && raced.request_id === requestId && raced.delete_token_hash === deleteTokenHash;
+        if (!ownRetry && quotaReserved && clientIpHash) {
+          const guardStub = this.env.INVITE_STORE.get(this.env.INVITE_STORE.idFromName(`rl:${clientIpHash}`));
+          await guardStub.fetch(new Request("https://internal/internal/quota/saved/release", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ code }),
+          }));
+          quotaReserved = false;
+        }
+        if (ownRetry) {
+          return json({
+            code,
+            sessionId: raced.session_id || null,
+            createdAt: Number(raced.created_at),
+            expiresAt: Number(raced.expires_at),
+            ttlSeconds: Math.max(60, Math.round((Number(raced.expires_at) - Number(raced.created_at)) / 1000)),
+            mode: raced.mode || "session",
+            leaseExpiresAt: raced.lease_expires_at == null ? null : Number(raced.lease_expires_at),
+            requestId,
+            idempotent: true,
+          }, 200, this.env);
+        }
+        return json({ error: "code_collision" }, 409, this.env);
+      }
 
       this.sql.exec(
         `INSERT OR REPLACE INTO invites
-         (code, invite, session_id, delete_token_hash, created_at, expires_at, mode, metadata_json, lease_expires_at, icon_version, icon_mime)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        code, invite, sessionId, deleteTokenHash, now, expiresAt, mode, mjson, leaseExpiresAt, null, null
+         (code, invite, session_id, delete_token_hash, created_at, expires_at, mode, metadata_json, lease_expires_at, icon_version, icon_mime, request_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        code, invite, sessionId, deleteTokenHash, now, expiresAt, mode, mjson, leaseExpiresAt, null, null, requestId
       );
       this.sql.exec("DELETE FROM invite_icons WHERE code = ?", code);
-      await this.scheduleCleanupAlarm(expiresAt + TOMBSTONE_GRACE_MS + 1000);
+      await this.scheduleInviteCleanupAlarm(expiresAt + TOMBSTONE_GRACE_MS + 1000);
 
-      return json({ code, sessionId, createdAt: now, expiresAt, ttlSeconds, mode }, 201, this.env);
+      return json({ code, sessionId, createdAt: now, expiresAt, ttlSeconds, mode, leaseExpiresAt, requestId }, 201, this.env);
     }
 
     const iconMatch = url.pathname.match(/^\/api\/v1\/codes\/([^/]+)\/icon$/);
@@ -641,8 +862,7 @@ async function enforceRateLimit(env, action, clientIp, limit) {
   );
 }
 
-export default {
-  async fetch(request, env) {
+async function handleRequest(request, env) {
     const url = new URL(request.url);
     if (request.method === "OPTIONS") {
       return new Response(null, { status: 204, headers: corsHeaders(env) });
@@ -650,10 +870,10 @@ export default {
     if (url.pathname === "/health" || url.pathname === "/") {
       return json({
         service: "e4all-invite-code-worker",
-        version: "1.2.0",
+        version: "1.3.0",
         status: "ok",
         relaysGameData: false,
-        sharding: "code-prefix-2char",
+        sharding: "code-prefix-1char",
         reusableCodes: true,
         maxSavedTtlSeconds: MAX_SAVED_TTL_SECONDS,
         passwordStorage: "none",
@@ -663,10 +883,6 @@ export default {
     const clientIp = request.headers.get("CF-Connecting-IP") || "unknown";
 
     if (request.method === "POST" && url.pathname === "/api/v1/codes") {
-      const limit = Number(env.CREATE_RATE_LIMIT_PER_MINUTE || env.RATE_LIMIT_PER_MINUTE || 30);
-      const limited = await enforceRateLimit(env, "create", clientIp, limit);
-      if (limited) return limited;
-
       let body;
       try {
         body = await request.json();
@@ -694,24 +910,39 @@ export default {
         sessionId = body.sessionId;
       }
 
-      const mode = body?.mode === "saved" ? "saved" : "session";
-      const maxSavedCodes = Math.max(1, Number(env.MAX_SAVED_CODES_PER_IP || 3));
-      if (mode === "saved") {
-        const ipHash = (await sha256Hex(`ip:${clientIp}`)).slice(0, 24);
-        const quotaStub = env.INVITE_STORE.get(env.INVITE_STORE.idFromName(`rl:${ipHash}`));
-        const quotaResp = await quotaStub.fetch(new Request("https://internal/internal/quota/saved/check", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ max: maxSavedCodes }),
-        }));
-        if (!quotaResp.ok) {
-          return json({
-            error: "saved_code_limit_reached",
-            message: `Maximum of ${maxSavedCodes} saved codes reached. Reuse an existing code or use a session code.`,
-            maxSavedCodes,
-          }, 429, env);
+      let requestedCode = null;
+      if (body?.code != null && body.code !== "") {
+        requestedCode = normalizeCode(String(body.code));
+        if (!requestedCode) {
+          return json({ error: "invalid_code_format", message: "Short Invite Code must match format XXXX-XXXX." }, 400, env);
         }
       }
+
+      let deleteToken;
+      if (body?.deleteToken != null && body.deleteToken !== "") {
+        if (typeof body.deleteToken !== "string" || !/^[A-Za-z0-9_-]{16,128}$/.test(body.deleteToken)) {
+          return json({ error: "invalid_delete_token" }, 400, env);
+        }
+        deleteToken = body.deleteToken;
+      } else {
+        deleteToken = generateToken(24);
+      }
+
+      let requestId = null;
+      if (body?.requestId != null && body.requestId !== "") {
+        if (
+          typeof body.requestId !== "string" ||
+          !body.requestId.trim() ||
+          body.requestId.trim().length > 128 ||
+          CONTROL_CHAR_RE.test(body.requestId)
+        ) {
+          return json({ error: "invalid_request_id" }, 400, env);
+        }
+        requestId = body.requestId.trim();
+      }
+
+      const mode = body?.mode === "saved" ? "saved" : "session";
+      const maxSavedCodes = Math.max(1, Number(env.MAX_SAVED_CODES_PER_IP || 3));
       const defaultTtl = Number(env.DEFAULT_TTL_SECONDS || 3600);
       const sessionMaxTtl = Number(env.MAX_TTL_SECONDS || MAX_SESSION_TTL_SECONDS);
       const savedMaxTtl = Number(env.MAX_SAVED_TTL_SECONDS || MAX_SAVED_TTL_SECONDS);
@@ -725,37 +956,93 @@ export default {
       const leaseExpiresAt = Date.now() + leaseSeconds * 1000;
       const mjson = metadataJson(body?.metadata || {});
 
-      const deleteToken = generateToken(24);
+      const clientIpHash = (await sha256Hex(`ip:${clientIp}`)).slice(0, 24);
       const deleteTokenHash = await sha256Hex(deleteToken);
 
-      for (let attempt = 0; attempt < CODE_GENERATION_ATTEMPTS; attempt++) {
-        const code = generateCode();
-        const shardId = env.INVITE_STORE.idFromName(shardNameForCode(code));
+      const attempts = requestedCode ? 1 : CODE_GENERATION_ATTEMPTS;
+      for (let attempt = 0; attempt < attempts; attempt++) {
+        const code = requestedCode || generateCode();
+        let targetShard = shardNameForCode(code);
+        if (requestedCode) {
+          const legacyShard = legacyShardNameForCode(code);
+          const legacyStub = env.INVITE_STORE.get(env.INVITE_STORE.idFromName(legacyShard));
+          const check = await legacyStub.fetch(new Request(
+            `https://internal/api/v1/codes/${encodeURIComponent(code)}`,
+            { method: "GET" }
+          ));
+          const checkText = await check.text().catch(() => "");
+          if (check.status === 200 || check.status === 410) {
+            targetShard = legacyShard;
+          } else if (check.status !== 404) {
+            let data = {};
+            try {
+              data = checkText ? JSON.parse(checkText) : {};
+            } catch {
+            }
+            return json(
+              data && typeof data === "object" && data.error
+                ? data
+                : { error: "service_unavailable", message: "Invite service is temporarily unavailable. Please try again shortly." },
+              check.status >= 400 ? check.status : 503,
+              env
+            );
+          }
+        }
+        const shardId = env.INVITE_STORE.idFromName(targetShard);
         const stub = env.INVITE_STORE.get(shardId);
         const resp = await stub.fetch(new Request("https://internal/internal/codes", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            code, invite: rawInvite, sessionId, deleteTokenHash, ttlSeconds, mode, metadataJson: mjson, leaseExpiresAt,
+            code,
+            invite: rawInvite,
+            sessionId,
+            deleteTokenHash,
+            ttlSeconds,
+            mode,
+            metadataJson: mjson,
+            leaseExpiresAt,
+            clientIpHash,
+            requestId,
           }),
         }));
         if (resp.status === 409) {
+          if (requestedCode) {
+            return json({
+              error: "code_collision",
+              message: "That invite code is already in use. Generate a new code and try again.",
+            }, 409, env);
+          }
           continue; // collision, try another code
         }
-        if (resp.ok) {
-          const data = await resp.json();
-          if (mode === "saved" && data?.code && data?.expiresAt) {
-            const ipHash = (await sha256Hex(`ip:${clientIp}`)).slice(0, 24);
-            const quotaStub = env.INVITE_STORE.get(env.INVITE_STORE.idFromName(`rl:${ipHash}`));
-            await quotaStub.fetch(new Request("https://internal/internal/quota/saved/record", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ code: data.code, expiresAt: data.expiresAt }),
-            }));
+        if (!resp.ok) {
+          const data = await resp.json().catch(() => ({}));
+          const err = data?.error;
+          if (err === "rate_limited") {
+            const sec = Math.max(1, Number(data.retryAfterSec || 60));
+            return json({
+              error: "rate_limited",
+              message: "Too many requests. Please wait before retrying.",
+              retryAfterSec: sec,
+            }, 429, env, { "Retry-After": String(sec) });
           }
-          return json({ ...data, deleteToken, leaseExpiresAt }, 201, env);
+          if (err === "saved_code_limit_reached") {
+            const max = Number(data.maxSavedCodes || data.max || maxSavedCodes);
+            return json({
+              error: "saved_code_limit_reached",
+              message: `Maximum of ${max} saved codes reached. Reuse an existing code or use a session code.`,
+              maxSavedCodes: max,
+            }, 429, env);
+          }
+          return json(data && typeof data === "object" ? data : { error: "create_failed" }, resp.status, env);
         }
-        return resp;
+        const data = await resp.json();
+        const status = data?.idempotent ? 200 : 201;
+        return json({
+          ...data,
+          deleteToken,
+          leaseExpiresAt: data?.leaseExpiresAt ?? leaseExpiresAt,
+        }, status, env);
       }
 
       return json({ error: "code_generation_exhausted", message: "Could not allocate a unique invite code." }, 503, env);
@@ -796,9 +1083,35 @@ export default {
 
       const shardId = env.INVITE_STORE.idFromName(shardNameForCode(code));
       const stub = env.INVITE_STORE.get(shardId);
-      return stub.fetch(request);
+      const fallbackRequest = request.clone();
+      const resp = await stub.fetch(request);
+      if (resp.status === 404) {
+        let error = null;
+        try {
+          error = (await resp.clone().json())?.error;
+        } catch {
+        }
+        if (error === "not_found") {
+          const legacyId = env.INVITE_STORE.idFromName(legacyShardNameForCode(code));
+          const legacyStub = env.INVITE_STORE.get(legacyId);
+          return legacyStub.fetch(fallbackRequest);
+        }
+      }
+      return resp;
     }
 
     return json({ error: "not_found" }, 404, env);
+}
+
+export default {
+  async fetch(request, env) {
+    try {
+      return await handleRequest(request, env);
+    } catch {
+      return json({
+        error: "service_unavailable",
+        message: "Invite service is temporarily unavailable. Please try again shortly.",
+      }, 503, env);
+    }
   },
 };

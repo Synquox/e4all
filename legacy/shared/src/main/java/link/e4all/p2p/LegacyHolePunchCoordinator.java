@@ -8,6 +8,7 @@ import link.e4mc.iroh.Endpoint;
 import org.tinylog.Logger;
 import org.tinylog.TaggedLogger;
 
+import java.io.IOException;
 import java.net.URI;
 import java.security.SecureRandom;
 import java.util.ArrayList;
@@ -17,11 +18,15 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -40,10 +45,76 @@ public final class LegacyHolePunchCoordinator {
     private static final long WS_RECONNECT_BASE_MS = 500L;
     private static final long WS_RECONNECT_MAX_MS = 30_000L;
     private static final int WS_MAX_CONSECUTIVE_FAILURES = 8;
+    private static final long GUEST_WS_TIMEOUT_MS = 2500L;
+    public static final long INVITE_WS_TIMEOUT_MS = 3000L;
 
     private static final AtomicReference<PendingGuestPunch> PENDING_GUEST = new AtomicReference<PendingGuestPunch>();
 
     private LegacyHolePunchCoordinator() {
+    }
+
+    public static final class InviteFrameException extends Exception {
+        private final int status;
+        private final String errorCode;
+        private final JsonObject response;
+
+        public InviteFrameException(int status, String errorCode, String message, JsonObject response) {
+            super(message == null || message.trim().isEmpty() ? errorCode : message);
+            this.status = status;
+            this.errorCode = errorCode == null ? "" : errorCode;
+            this.response = response;
+        }
+
+        public int status() {
+            return status;
+        }
+
+        public String errorCode() {
+            return errorCode;
+        }
+
+        public JsonObject response() {
+            return response;
+        }
+    }
+
+    public static final class InviteFramesUnsupportedException extends Exception {
+        private final boolean permanentlyUnsupported;
+
+        public InviteFramesUnsupportedException(String message, boolean permanentlyUnsupported) {
+            super(message);
+            this.permanentlyUnsupported = permanentlyUnsupported;
+        }
+
+        public InviteFramesUnsupportedException(String message) {
+            this(message, false);
+        }
+
+        public boolean permanentlyUnsupported() {
+            return permanentlyUnsupported;
+        }
+    }
+
+    private static final class PendingInviteFrame {
+        final String type;
+        final CompletableFuture<JsonObject> future;
+
+        PendingInviteFrame(String type, CompletableFuture<JsonObject> future) {
+            this.type = type;
+            this.future = future;
+        }
+    }
+
+    private static final class GuestWsResult {
+        final List<DirectCandidate> hostCandidates;
+        final long punchAtMs;
+        final long serverNowMs;
+
+        GuestWsResult(List<DirectCandidate> hostCandidates, long punchAtMs, long serverNowMs) {
+            this.hostCandidates = hostCandidates == null ? Collections.<DirectCandidate>emptyList() : hostCandidates;
+            this.punchAtMs = punchAtMs;
+            this.serverNowMs = serverNowMs;
+        }
     }
 
     public static final class PendingGuestPunch {
@@ -235,31 +306,25 @@ public final class LegacyHolePunchCoordinator {
         }
         try {
             if (!guestCandidates.isEmpty()) {
+                try {
+                    GuestWsResult wsResult = tryGuestJoinOverWebSocket(signaling, sessionId, peerId, guestCandidates);
+                    if (wsResult != null) {
+                        return completeGuestJoin(endpoint, targetTicket, peerId,
+                                wsResult.hostCandidates, wsResult.punchAtMs, wsResult.serverNowMs);
+                    }
+                } catch (Throwable t) {
+                    LOGGER.debug("e4all: guest WebSocket signaling fast path unavailable ({}); falling back to HTTP signaling.",
+                            t.getMessage());
+                }
+            }
+            if (!guestCandidates.isEmpty()) {
                 signaling.publishCandidates(sessionId, "guest", peerId, guestCandidates);
             }
             LegacySignalingClient.ReadySignal ready = signaling.signalReadyRecord(sessionId, "guest", peerId);
             LegacySignalingClient.SignalingSnapshot hostSnap = signaling.fetchSnapshot(sessionId, "host", null);
-            long now = System.currentTimeMillis();
             long refServerNow = ready.serverNowMs > 0L ? ready.serverNowMs : hostSnap.serverNowMs;
-            long punchAtEpochMs = localPunchAtEpochMs(ready.punchAtMs, refServerNow, now);
-            String[] hostAddrs = toSocketAddrStrings(hostSnap.candidates);
-
-            boolean scheduled = false;
-            if (endpoint != null && endpoint.supportsHolePunch() && hostAddrs.length > 0) {
-                endpoint.punchPeers(hostAddrs, punchAtEpochMs, DEFAULT_PUNCH_DURATION_MS, DEFAULT_PUNCH_INTERVAL_MS)
-                        .exceptionally(err -> {
-                            LOGGER.debug("e4all: guest punchPeers failed: {}", err.getMessage());
-                            return 0;
-                        });
-                scheduled = true;
-                LOGGER.info("e4all: guest scheduled UDP hole-punch burst to {} host candidate(s) (delay={}ms)",
-                        hostAddrs.length, Math.max(0L, punchAtEpochMs - now));
-            }
-            if (targetTicket != null && hostAddrs.length > 0) {
-                stashPendingGuestPunch(targetTicket, hostAddrs, punchAtEpochMs);
-            }
-            return new GuestPreparationResult(peerId, hostSnap.candidates, hostAddrs, punchAtEpochMs,
-                    scheduled, hostAddrs.length > 0, false);
+            return completeGuestJoin(endpoint, targetTicket, peerId,
+                    hostSnap.candidates, ready.punchAtMs, refServerNow);
         } catch (LegacySignalingClient.BackendException be) {
             boolean incompatible = isIncompatibleWorkerStatus(be.httpStatus);
             LOGGER.warn("e4all: P2P-Signaling unavailable (HTTP {}, incompatible={}); continuing direct connection.",
@@ -271,6 +336,194 @@ public final class LegacyHolePunchCoordinator {
             return new GuestPreparationResult(peerId, Collections.<DirectCandidate>emptyList(), new String[0], 0L,
                     false, false, false);
         }
+    }
+
+    private static GuestPreparationResult completeGuestJoin(
+            Endpoint endpoint,
+            String targetTicket,
+            String peerId,
+            List<DirectCandidate> hostCandidates,
+            long punchAtMs,
+            long serverNowMs
+    ) {
+        List<DirectCandidate> safeHostCandidates = hostCandidates == null
+                ? Collections.<DirectCandidate>emptyList() : hostCandidates;
+        long now = System.currentTimeMillis();
+        long refServerNow = serverNowMs > 0L ? serverNowMs : now;
+        long punchAtEpochMs = localPunchAtEpochMs(punchAtMs, refServerNow, now);
+        String[] hostAddrs = toSocketAddrStrings(safeHostCandidates);
+
+        boolean scheduled = false;
+        if (endpoint != null && endpoint.supportsHolePunch() && hostAddrs.length > 0) {
+            endpoint.punchPeers(hostAddrs, punchAtEpochMs, DEFAULT_PUNCH_DURATION_MS, DEFAULT_PUNCH_INTERVAL_MS)
+                    .exceptionally(err -> {
+                        LOGGER.debug("e4all: guest punchPeers failed: {}", err.getMessage());
+                        return 0;
+                    });
+            scheduled = true;
+            LOGGER.info("e4all: guest scheduled UDP hole-punch burst to {} host candidate(s) (delay={}ms)",
+                    hostAddrs.length, Math.max(0L, punchAtEpochMs - now));
+        }
+        if (targetTicket != null && hostAddrs.length > 0) {
+            stashPendingGuestPunch(targetTicket, hostAddrs, punchAtEpochMs);
+        }
+        return new GuestPreparationResult(peerId, safeHostCandidates, hostAddrs, punchAtEpochMs,
+                scheduled, hostAddrs.length > 0, false);
+    }
+
+    private static GuestWsResult tryGuestJoinOverWebSocket(
+            final LegacySignalingClient signaling,
+            String sessionId,
+            String peerId,
+            List<DirectCandidate> guestCandidates
+    ) throws Exception {
+        if (!signaling.isConfigured()) {
+            throw new IllegalStateException("P2P-Signaling server is not configured.");
+        }
+        URI uri = signaling.webSocketUri(sessionId, "guest", peerId);
+        if (uri == null) {
+            throw new IllegalStateException("P2P-Signaling WebSocket URL unavailable.");
+        }
+        final long deadlineMs = System.currentTimeMillis() + GUEST_WS_TIMEOUT_MS;
+        final String requestId = LegacyInviteTokens.generateRequestId();
+        final CompletableFuture<GuestWsResult> resultFuture = new CompletableFuture<GuestWsResult>();
+        final AtomicReference<LegacyWebSocketClient> wsRef = new AtomicReference<LegacyWebSocketClient>();
+        LegacyWebSocketClient.Listener listener = new LegacyWebSocketClient.Listener() {
+            @Override
+            public void onOpen(LegacyWebSocketClient client) {
+            }
+
+            @Override
+            public void onText(LegacyWebSocketClient client, String text) {
+                try {
+                    JsonElement parsed = JSON_PARSER.parse(text);
+                    if (!parsed.isJsonObject()) {
+                        return;
+                    }
+                    JsonObject msg = parsed.getAsJsonObject();
+                    String type = optString(msg, "type");
+                    if ("guest_ready".equals(type)) {
+                        long punchAtMs = msg.has("punchAtMs") && !msg.get("punchAtMs").isJsonNull()
+                                ? msg.get("punchAtMs").getAsLong() : System.currentTimeMillis();
+                        long serverNowMs = msg.has("serverNowMs") && !msg.get("serverNowMs").isJsonNull()
+                                ? msg.get("serverNowMs").getAsLong() : 0L;
+                        List<DirectCandidate> hostCandidates = new ArrayList<DirectCandidate>();
+                        if (msg.has("candidates") && msg.get("candidates").isJsonArray()) {
+                            hostCandidates.addAll(parseCandidates(msg.getAsJsonArray("candidates")));
+                        }
+                        resultFuture.complete(new GuestWsResult(hostCandidates, punchAtMs, serverNowMs));
+                    } else if ("error".equals(type)) {
+                        String error = optString(msg, "error");
+                        resultFuture.completeExceptionally(new IOException(
+                                error.isEmpty() ? "guest_init_error" : error));
+                    }
+                } catch (Throwable t) {
+                    resultFuture.completeExceptionally(t);
+                }
+            }
+
+            @Override
+            public void onClose(LegacyWebSocketClient client, int statusCode, String reason) {
+                resultFuture.completeExceptionally(new IOException(
+                        "guest signaling WebSocket closed before guest_ready (" + statusCode + ")"));
+            }
+
+            @Override
+            public void onError(LegacyWebSocketClient client, Throwable error) {
+                resultFuture.completeExceptionally(error == null
+                        ? new IOException("guest signaling WebSocket error") : error);
+            }
+        };
+        LegacyWebSocketClient ws = null;
+        try {
+            long remaining = deadlineMs - System.currentTimeMillis();
+            if (remaining <= 0L) {
+                throw new TimeoutException("timed out connecting to signaling WebSocket");
+            }
+            int connectTimeout = (int) Math.max(500L, Math.min(signaling.timeoutMs(), remaining));
+            ws = LegacyWebSocketClient.connect(uri, connectTimeout, signaling.useInsecureTLS(), listener);
+            wsRef.set(ws);
+            JsonObject frame = new JsonObject();
+            frame.addProperty("type", "guest_init");
+            frame.addProperty("requestId", requestId);
+            frame.add("candidates", candidatesToJson(guestCandidates));
+            ws.sendText(frame.toString());
+            remaining = deadlineMs - System.currentTimeMillis();
+            if (remaining <= 0L) {
+                throw new TimeoutException("timed out waiting for guest_ready");
+            }
+            return resultFuture.get(remaining, TimeUnit.MILLISECONDS);
+        } catch (ExecutionException ee) {
+            Throwable cause = ee.getCause();
+            if (cause instanceof Exception) {
+                throw (Exception) cause;
+            }
+            throw new IOException(cause == null ? "guest signaling failed" : String.valueOf(cause.getMessage()));
+        } finally {
+            resultFuture.cancel(true);
+            LegacyWebSocketClient toClose = ws != null ? ws : wsRef.get();
+            if (toClose != null) {
+                try {
+                    toClose.close();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    private static String optString(JsonObject obj, String key) {
+        if (obj == null || !obj.has(key) || obj.get(key).isJsonNull()) {
+            return "";
+        }
+        try {
+            return obj.get(key).getAsString();
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    private static JsonArray candidatesToJson(List<DirectCandidate> candidates) {
+        JsonArray arr = new JsonArray();
+        if (candidates == null) {
+            return arr;
+        }
+        for (int i = 0; i < candidates.size(); i++) {
+            DirectCandidate c = candidates.get(i);
+            if (c == null || c.isTicket()) {
+                continue;
+            }
+            JsonObject obj = new JsonObject();
+            obj.addProperty("type", c.type().name());
+            obj.addProperty("host", c.host());
+            obj.addProperty("port", c.port());
+            obj.addProperty("ts", c.createdAtMs());
+            arr.add(obj);
+        }
+        return arr;
+    }
+
+    private static List<DirectCandidate> parseCandidates(JsonArray arr) {
+        List<DirectCandidate> result = new ArrayList<DirectCandidate>();
+        if (arr == null) {
+            return result;
+        }
+        for (int i = 0; i < arr.size(); i++) {
+            JsonElement el = arr.get(i);
+            if (!el.isJsonObject()) {
+                continue;
+            }
+            try {
+                JsonObject obj = el.getAsJsonObject();
+                DirectCandidate.CandidateType type = DirectCandidate.CandidateType.valueOf(optString(obj, "type"));
+                String host = obj.get("host").getAsString();
+                int port = obj.get("port").getAsInt();
+                long ts = obj.has("ts") && !obj.get("ts").isJsonNull()
+                        ? obj.get("ts").getAsLong() : System.currentTimeMillis();
+                result.add(DirectCandidate.address(type, host, port, ts));
+            } catch (Throwable ignored) {
+            }
+        }
+        return result;
     }
 
     public static final class HostHandle implements AutoCloseable {
@@ -286,10 +539,18 @@ public final class LegacyHolePunchCoordinator {
         private final Map<String, LinkedHashSet<String>> guestAddrsByPeer = new ConcurrentHashMap<String, LinkedHashSet<String>>();
         private final ScheduledExecutorService scheduler;
         private final Object candidateLock = new Object();
+        private final Object connectionStateLock = new Object();
+        private final Map<String, PendingInviteFrame> pendingInviteFrames =
+                new ConcurrentHashMap<String, PendingInviteFrame>();
 
         private volatile LegacyWebSocketClient webSocket;
         private volatile boolean wsOpen;
         private volatile boolean incompatible;
+        private volatile boolean protocolPingSupported;
+        private volatile boolean inviteFramesUnsupported;
+        private volatile boolean welcomeReceived;
+        private volatile boolean inviteLifecycleSupported;
+        private volatile boolean advertisedCapabilities;
         private ScheduledFuture<?> pingTask;
         private ScheduledFuture<?> reconnectTask;
         private List<DirectCandidate> hostCandidates = Collections.emptyList();
@@ -331,6 +592,208 @@ public final class LegacyHolePunchCoordinator {
 
         public int reconnectAttempts() {
             return reconnectAttempts;
+        }
+
+        public boolean awaitInviteReady(long timeoutMs) {
+            long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(Math.max(0L, timeoutMs));
+            synchronized (connectionStateLock) {
+                while (true) {
+                    if (closed.get() || incompatible || inviteFramesUnsupported) {
+                        return false;
+                    }
+                    if (wsOpen && welcomeReceived) {
+                        return !advertisedCapabilities || inviteLifecycleSupported;
+                    }
+                    long remainingNanos = deadline - System.nanoTime();
+                    if (remainingNanos <= 0L) {
+                        return false;
+                    }
+                    long millis = TimeUnit.NANOSECONDS.toMillis(remainingNanos);
+                    int nanos = (int) (remainingNanos - TimeUnit.MILLISECONDS.toNanos(millis));
+                    try {
+                        connectionStateLock.wait(millis, nanos);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        return false;
+                    }
+                }
+            }
+        }
+
+        public LegacySignalingClient.CreatedInvite createInvite(
+                String longConnectionCode,
+                String sessionId,
+                int ttlSeconds,
+                int leaseSeconds,
+                String code,
+                String deleteToken,
+                String requestId
+        ) throws Exception {
+            JsonObject payload = LegacySignalingClient.buildCreatePayload(
+                    longConnectionCode, sessionId, ttlSeconds, leaseSeconds, code, deleteToken, requestId);
+            JsonObject response = sendInviteFrame("invite_create", payload);
+            return LegacySignalingClient.parseCreated(response, sessionId, deleteToken);
+        }
+
+        public long heartbeatInvite(
+                String code,
+                String deleteToken,
+                String sessionId,
+                int leaseSeconds
+        ) throws Exception {
+            String normalized = normalizeShortCode(code);
+            if (normalized == null) {
+                throw new IllegalArgumentException("Invalid short invite code format (expected XXXX-XXXX).");
+            }
+            JsonObject payload = LegacySignalingClient.buildHeartbeatPayload(sessionId, leaseSeconds);
+            payload.addProperty("code", normalized);
+            payload.addProperty("deleteToken", deleteToken == null ? "" : deleteToken);
+            JsonObject response = sendInviteFrame("invite_heartbeat", payload);
+            if (response != null && response.has("leaseExpiresAt") && !response.get("leaseExpiresAt").isJsonNull()) {
+                return response.get("leaseExpiresAt").getAsLong();
+            }
+            return System.currentTimeMillis() + 60_000L;
+        }
+
+        public JsonObject endSession(
+                String code,
+                String deleteToken,
+                String action,
+                String expectedSessionId,
+                String mode
+        ) throws Exception {
+            JsonObject payload = LegacySignalingClient.buildSessionEndPayload(
+                    code, deleteToken, action, expectedSessionId, mode);
+            return sendInviteFrame("session_end", payload);
+        }
+
+        private JsonObject sendInviteFrame(String type, JsonObject payload)
+                throws InviteFramesUnsupportedException, InviteFrameException {
+            if (closed.get() || inviteFramesUnsupported) {
+                throw new InviteFramesUnsupportedException("invite frames are not supported", inviteFramesUnsupported);
+            }
+            if (!wsOpen || !welcomeReceived) {
+                throw new InviteFramesUnsupportedException("host signaling WebSocket is not ready");
+            }
+            if (advertisedCapabilities && !inviteLifecycleSupported) {
+                throw new InviteFramesUnsupportedException("worker does not advertise invite_lifecycle", true);
+            }
+            String requestId = optString(payload, "requestId");
+            if (requestId.isEmpty()) {
+                requestId = LegacyInviteTokens.generateRequestId();
+            }
+            payload.addProperty("type", type);
+            payload.addProperty("requestId", requestId);
+            CompletableFuture<JsonObject> future = new CompletableFuture<JsonObject>();
+            PendingInviteFrame pending = new PendingInviteFrame(type, future);
+            pendingInviteFrames.put(requestId, pending);
+            try {
+                if (!sendJson(payload)) {
+                    throw new InviteFramesUnsupportedException("host signaling WebSocket closed before send");
+                }
+                return future.get(INVITE_WS_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+            } catch (TimeoutException te) {
+                throw new InviteFramesUnsupportedException("invite WebSocket request timed out");
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                throw new InviteFramesUnsupportedException("invite WebSocket request interrupted");
+            } catch (ExecutionException ee) {
+                Throwable cause = ee.getCause();
+                if (cause instanceof InviteFrameException) {
+                    throw (InviteFrameException) cause;
+                }
+                if (cause instanceof InviteFramesUnsupportedException) {
+                    throw (InviteFramesUnsupportedException) cause;
+                }
+                throw new InviteFramesUnsupportedException(
+                        cause == null ? "invite WebSocket request failed" : String.valueOf(cause.getMessage()));
+            } finally {
+                pendingInviteFrames.remove(requestId, pending);
+            }
+        }
+
+        private void completePendingInviteFrames(Throwable error) {
+            for (String key : new ArrayList<String>(pendingInviteFrames.keySet())) {
+                PendingInviteFrame pending = pendingInviteFrames.remove(key);
+                if (pending != null) {
+                    pending.future.completeExceptionally(error);
+                }
+            }
+            synchronized (connectionStateLock) {
+                connectionStateLock.notifyAll();
+            }
+        }
+
+        private void handleInviteResponseFrame(JsonObject msg, String type) {
+            String requestId = optString(msg, "requestId");
+            if (requestId.isEmpty()) {
+                return;
+            }
+            PendingInviteFrame pending = pendingInviteFrames.remove(requestId);
+            if (pending == null) {
+                return;
+            }
+            inviteLifecycleSupported = true;
+            inviteFramesUnsupported = false;
+            advertisedCapabilities = true;
+            if ("invite_error".equals(type)) {
+                int status = 400;
+                try {
+                    if (msg.has("status") && !msg.get("status").isJsonNull()) {
+                        status = msg.get("status").getAsInt();
+                    }
+                } catch (Throwable ignored) {
+                }
+                pending.future.completeExceptionally(new InviteFrameException(
+                        status, optString(msg, "error"), optString(msg, "message"), msg));
+            } else {
+                pending.future.complete(msg);
+            }
+        }
+
+        private void parseWelcomeCapabilities(JsonObject welcome) {
+            advertisedCapabilities = false;
+            inviteLifecycleSupported = false;
+            inviteFramesUnsupported = false;
+            protocolPingSupported = false;
+            if (welcome == null || !welcome.has("capabilities") || !welcome.get("capabilities").isJsonArray()) {
+                return;
+            }
+            advertisedCapabilities = true;
+            boolean invites = false;
+            boolean ping = false;
+            JsonArray caps = welcome.getAsJsonArray("capabilities");
+            for (int i = 0; i < caps.size(); i++) {
+                try {
+                    String cap = caps.get(i).getAsString();
+                    if ("invite_lifecycle".equals(cap)) {
+                        invites = true;
+                    } else if ("protocol_ping".equals(cap)) {
+                        ping = true;
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            inviteLifecycleSupported = invites;
+            inviteFramesUnsupported = !invites;
+            protocolPingSupported = ping;
+        }
+
+        private static String normalizeShortCode(String raw) {
+            if (raw == null) {
+                return null;
+            }
+            String cleaned = raw.trim()
+                    .replace("-", "")
+                    .replace(" ", "")
+                    .toUpperCase()
+                    .replace("O", "0")
+                    .replace("I", "1")
+                    .replace("L", "1");
+            if (!cleaned.matches("^[0-9A-TV-Z]{8}$")) {
+                return null;
+            }
+            return cleaned.substring(0, 4) + "-" + cleaned.substring(4);
         }
 
         private void prepareAndConnect() {
@@ -407,15 +870,17 @@ public final class LegacyHolePunchCoordinator {
             }
         }
 
-        private void sendJson(JsonObject obj) {
+        private boolean sendJson(JsonObject obj) {
             LegacyWebSocketClient ws = this.webSocket;
             if (ws == null || !wsOpen || closed.get()) {
-                return;
+                return false;
             }
             try {
                 ws.sendText(obj.toString());
+                return true;
             } catch (Throwable t) {
                 handleDisconnected(ws, "send failed");
+                return false;
             }
         }
 
@@ -449,6 +914,25 @@ public final class LegacyHolePunchCoordinator {
                     if (closed.get() || !wsOpen) {
                         return;
                     }
+                    LegacyWebSocketClient ws = this.webSocket;
+                    if (ws == null) {
+                        return;
+                    }
+                    if (protocolPingSupported) {
+                        try {
+                            byte[] payload = new byte[8];
+                            long seq = sequence.incrementAndGet();
+                            for (int i = 0; i < 8; i++) {
+                                payload[i] = (byte) ((seq >>> (56 - i * 8)) & 0xFF);
+                            }
+                            ws.sendPing(payload);
+                            return;
+                        } catch (Throwable t) {
+                            protocolPingSupported = false;
+                            LOGGER.debug("e4all: protocol WebSocket ping unavailable; falling back to JSON ping: {}",
+                                    t.getMessage());
+                        }
+                    }
                     JsonObject ping = new JsonObject();
                     ping.addProperty("type", "ping");
                     ping.addProperty("seq", sequence.incrementAndGet());
@@ -472,7 +956,13 @@ public final class LegacyHolePunchCoordinator {
             }
             webSocket = null;
             wsOpen = false;
+            welcomeReceived = false;
+            advertisedCapabilities = false;
+            inviteLifecycleSupported = false;
+            protocolPingSupported = false;
             cancelPing();
+            completePendingInviteFrames(new InviteFramesUnsupportedException(
+                    "host signaling WebSocket disconnected: " + reason));
             if (closed.get()) {
                 return;
             }
@@ -491,7 +981,16 @@ public final class LegacyHolePunchCoordinator {
                 }
                 JsonObject msg = parsed.getAsJsonObject();
                 String type = optString(msg, "type");
-                if ("welcome".equals(type) || "candidates".equals(type)) {
+                if ("welcome".equals(type)) {
+                    welcomeReceived = true;
+                    parseWelcomeCapabilities(msg);
+                    if (msg.has("candidates") && msg.get("candidates").isJsonArray()) {
+                        mergeGuestCandidates(msg.getAsJsonArray("candidates"));
+                    }
+                    synchronized (connectionStateLock) {
+                        connectionStateLock.notifyAll();
+                    }
+                } else if ("candidates".equals(type)) {
                     if (msg.has("candidates") && msg.get("candidates").isJsonArray()) {
                         mergeGuestCandidates(msg.getAsJsonArray("candidates"));
                     }
@@ -509,12 +1008,36 @@ public final class LegacyHolePunchCoordinator {
                     if (addrs.length > 0) {
                         triggerPunchIfNew(pid + "@" + punchAtMs, addrs, punchAtMs, serverNowMs, System.currentTimeMillis());
                     }
+                } else if ("invite_created".equals(type) || "invite_bound".equals(type)
+                        || "invite_updated".equals(type) || "invite_heartbeat_ack".equals(type)
+                        || "session_ended".equals(type) || "invite_error".equals(type)) {
+                    handleInviteResponseFrame(msg, type);
                 } else if ("error".equals(type)) {
-                    LOGGER.debug("e4all: signaling WebSocket error: {}", optString(msg, "error"));
+                    String errorCode = optString(msg, "error");
+                    LOGGER.debug("e4all: signaling WebSocket error: {}", errorCode);
+                    if (!pendingInviteFrames.isEmpty()) {
+                        boolean permanent = isUnsupportedFrameError(errorCode);
+                        if (permanent) {
+                            inviteFramesUnsupported = true;
+                        }
+                        completePendingInviteFrames(new InviteFramesUnsupportedException(
+                                "signaling WebSocket rejected invite frame: " + errorCode, permanent));
+                    }
                 }
             } catch (Throwable t) {
                 LOGGER.debug("e4all: could not parse signaling WebSocket message: {}", t.getMessage());
             }
+        }
+
+        private static boolean isUnsupportedFrameError(String errorCode) {
+            if (errorCode == null) {
+                return false;
+            }
+            return "unsupported_message_type".equals(errorCode)
+                    || "unknown_message_type".equals(errorCode)
+                    || "invalid_message_type".equals(errorCode)
+                    || "payload_too_large".equals(errorCode)
+                    || "unsupported".equals(errorCode);
         }
 
         private void mergeGuestCandidates(JsonArray arr) {
@@ -601,6 +1124,16 @@ public final class LegacyHolePunchCoordinator {
             }
         }
 
+        private void runOnScheduler(Runnable task) {
+            if (closed.get()) {
+                return;
+            }
+            try {
+                scheduler.execute(task);
+            } catch (RejectedExecutionException ignored) {
+            }
+        }
+
         private final class HostWebSocketListener implements LegacyWebSocketClient.Listener {
             @Override
             public void onOpen(LegacyWebSocketClient ws) {
@@ -611,7 +1144,11 @@ public final class LegacyHolePunchCoordinator {
                 webSocket = ws;
                 wsOpen = true;
                 reconnectAttempts = 0;
-                scheduler.execute(() -> {
+                welcomeReceived = false;
+                advertisedCapabilities = false;
+                inviteLifecycleSupported = false;
+                protocolPingSupported = false;
+                runOnScheduler(() -> {
                     if (closed.get() || webSocket != ws) {
                         return;
                     }
@@ -622,22 +1159,26 @@ public final class LegacyHolePunchCoordinator {
 
             @Override
             public void onText(LegacyWebSocketClient ws, String text) {
-                scheduler.execute(() -> handleServerMessage(ws, text));
+                runOnScheduler(() -> handleServerMessage(ws, text));
             }
 
             @Override
             public void onClose(LegacyWebSocketClient ws, int statusCode, String reason) {
-                scheduler.execute(() -> handleDisconnected(ws, "closed " + statusCode));
+                runOnScheduler(() -> handleDisconnected(ws, "closed " + statusCode));
             }
 
             @Override
             public void onError(LegacyWebSocketClient ws, Throwable error) {
-                scheduler.execute(() -> handleDisconnected(ws, "error " + (error == null ? "unknown" : error.getMessage())));
+                runOnScheduler(() -> handleDisconnected(ws, "error " + (error == null ? "unknown" : error.getMessage())));
             }
         }
 
         @Override
         public void close() {
+            close(true);
+        }
+
+        public void close(boolean clearSignalingSession) {
             if (!closed.compareAndSet(false, true)) {
                 return;
             }
@@ -647,14 +1188,18 @@ public final class LegacyHolePunchCoordinator {
                 reconnect.cancel(false);
             }
             cancelPing();
+            completePendingInviteFrames(new InviteFramesUnsupportedException("host signaling handle closed"));
             LegacyWebSocketClient ws = this.webSocket;
             this.webSocket = null;
             this.wsOpen = false;
+            welcomeReceived = false;
             if (ws != null) {
                 ws.close();
             }
             scheduler.shutdownNow();
-            signaling.clearSession(sessionId);
+            if (clearSignalingSession) {
+                signaling.clearSession(sessionId);
+            }
         }
     }
 }

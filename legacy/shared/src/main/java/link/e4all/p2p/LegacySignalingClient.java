@@ -148,10 +148,15 @@ public final class LegacySignalingClient {
         }
     }
 
-    public CreatedInvite createInviteCode(String longConnectionCode, String sessionId, int ttlSeconds) throws Exception {
-        if (!isConfigured()) {
-            throw new IllegalStateException("Invite-Code server is not configured.");
-        }
+    public static JsonObject buildCreatePayload(
+            String longConnectionCode,
+            String sessionId,
+            int ttlSeconds,
+            int leaseSeconds,
+            String requestedCode,
+            String requestedDeleteToken,
+            String requestId
+    ) {
         if (longConnectionCode == null || !longConnectionCode.trim().startsWith("v1_")) {
             throw new IllegalArgumentException("Long connection code must start with 'v1_'.");
         }
@@ -159,29 +164,137 @@ public final class LegacySignalingClient {
         payload.addProperty("invite", longConnectionCode.trim());
         payload.addProperty("ttlSeconds", Math.max(60, Math.min(ttlSeconds, 86_400)));
         payload.addProperty("mode", "session");
-        payload.addProperty("leaseSeconds", 180);
+        payload.addProperty("leaseSeconds", clampLeaseSeconds(leaseSeconds));
         if (!isBlank(sessionId)) {
             payload.addProperty("sessionId", sessionId.trim());
         }
+        if (!isBlank(requestedCode)) {
+            payload.addProperty("code", requestedCode.trim());
+        }
+        if (!isBlank(requestedDeleteToken)) {
+            payload.addProperty("deleteToken", requestedDeleteToken);
+        }
+        if (!isBlank(requestId)) {
+            payload.addProperty("requestId", requestId.trim());
+        }
+        return payload;
+    }
+
+    public static JsonObject buildHeartbeatPayload(String sessionId, int leaseSeconds) {
+        JsonObject payload = new JsonObject();
+        if (!isBlank(sessionId)) {
+            payload.addProperty("sessionId", sessionId.trim());
+        }
+        payload.addProperty("leaseSeconds", clampLeaseSeconds(leaseSeconds));
+        return payload;
+    }
+
+    public static JsonObject buildSessionEndPayload(
+            String code,
+            String deleteToken,
+            String action,
+            String expectedSessionId,
+            String mode
+    ) {
+        JsonObject payload = new JsonObject();
+        if (!isBlank(code)) {
+            payload.addProperty("code", code.trim());
+        }
+        if (!isBlank(deleteToken)) {
+            payload.addProperty("deleteToken", deleteToken);
+        }
+        if (!isBlank(action)) {
+            payload.addProperty("action", action);
+        }
+        if (!isBlank(expectedSessionId)) {
+            payload.addProperty("expectedSessionId", expectedSessionId.trim());
+        }
+        if (!isBlank(mode)) {
+            payload.addProperty("mode", mode);
+        }
+        return payload;
+    }
+
+    public static CreatedInvite parseCreated(JsonObject json, String fallbackSessionId, String fallbackDeleteToken) {
+        if (json == null || !json.has("code") || json.get("code").isJsonNull()) {
+            throw new IllegalStateException("Invite-Code server returned invalid response.");
+        }
+        String resolvedSession = json.has("sessionId") && !json.get("sessionId").isJsonNull()
+                ? json.get("sessionId").getAsString()
+                : fallbackSessionId;
+        long expiresAt = json.has("expiresAt") && !json.get("expiresAt").isJsonNull()
+                ? json.get("expiresAt").getAsLong()
+                : 0L;
+        String deleteToken = json.has("deleteToken") && !json.get("deleteToken").isJsonNull()
+                ? json.get("deleteToken").getAsString()
+                : fallbackDeleteToken;
+        return new CreatedInvite(json.get("code").getAsString(), resolvedSession, expiresAt, deleteToken);
+    }
+
+    private static int clampLeaseSeconds(int leaseSeconds) {
+        if (leaseSeconds <= 0) {
+            return 180;
+        }
+        return Math.max(30, Math.min(leaseSeconds, 43_200));
+    }
+
+    public CreatedInvite createInviteCode(String longConnectionCode, String sessionId, int ttlSeconds) throws Exception {
+        return createInviteCode(longConnectionCode, sessionId, ttlSeconds, 180);
+    }
+
+    public CreatedInvite createInviteCode(
+            String longConnectionCode,
+            String sessionId,
+            int ttlSeconds,
+            int leaseSeconds
+    ) throws Exception {
+        return createInviteCode(longConnectionCode, sessionId, ttlSeconds, leaseSeconds, null, null, null);
+    }
+
+    public CreatedInvite createInviteCode(
+            String longConnectionCode,
+            String sessionId,
+            int ttlSeconds,
+            int leaseSeconds,
+            String requestedCode,
+            String requestedDeleteToken,
+            String requestId
+    ) throws Exception {
+        if (!isConfigured()) {
+            throw new IllegalStateException("Invite-Code server is not configured.");
+        }
+        JsonObject payload = buildCreatePayload(
+                longConnectionCode, sessionId, ttlSeconds, leaseSeconds,
+                requestedCode, requestedDeleteToken, requestId);
         HttpResponse resp = request("POST", baseUrl + "/api/v1/codes", GSON.toJson(payload), null, 1);
         if (!resp.ok()) {
             throw new BackendException(resp.status, extractErrorCode(resp.body),
                     "Invite-Code server returned HTTP " + resp.status);
         }
         JsonObject json = GSON.fromJson(resp.body, JsonObject.class);
-        if (json == null || !json.has("code") || json.get("code").isJsonNull()) {
-            throw new IllegalStateException("Invite-Code server returned invalid response.");
+        return parseCreated(json, sessionId, requestedDeleteToken);
+    }
+
+    public long heartbeat(String shortCode, String deleteToken, String sessionId, int leaseSeconds) throws Exception {
+        if (!isConfigured()) {
+            throw new IllegalStateException("Invite-Code server is not configured.");
         }
-        String resolvedSession = json.has("sessionId") && !json.get("sessionId").isJsonNull()
-                ? json.get("sessionId").getAsString()
-                : sessionId;
-        long expiresAt = json.has("expiresAt") && !json.get("expiresAt").isJsonNull()
-                ? json.get("expiresAt").getAsLong()
-                : 0L;
-        String deleteToken = json.has("deleteToken") && !json.get("deleteToken").isJsonNull()
-                ? json.get("deleteToken").getAsString()
-                : null;
-        return new CreatedInvite(json.get("code").getAsString(), resolvedSession, expiresAt, deleteToken);
+        if (isBlank(deleteToken)) {
+            throw new IllegalArgumentException("Owner token is required for heartbeat.");
+        }
+        String normalized = normalizeShortCodeForPath(shortCode);
+        JsonObject payload = buildHeartbeatPayload(sessionId, leaseSeconds);
+        HttpResponse resp = request("POST", baseUrl + "/api/v1/codes/" + normalized + "/heartbeat",
+                GSON.toJson(payload), deleteToken.trim(), 0);
+        if (!resp.ok()) {
+            throw new BackendException(resp.status, extractErrorCode(resp.body),
+                    "Invite-Code heartbeat failed with HTTP " + resp.status);
+        }
+        JsonObject json = GSON.fromJson(resp.body, JsonObject.class);
+        if (json != null && json.has("leaseExpiresAt") && !json.get("leaseExpiresAt").isJsonNull()) {
+            return json.get("leaseExpiresAt").getAsLong();
+        }
+        return System.currentTimeMillis() + 60_000L;
     }
 
     public void deleteInviteCode(String shortCode, String deleteToken) {
@@ -189,10 +302,22 @@ public final class LegacySignalingClient {
             return;
         }
         try {
-            request("DELETE", baseUrl + "/api/v1/codes/" + URLEncoder.encode(shortCode.trim(), "UTF-8"),
+            String normalized = normalizeShortCodeForPath(shortCode);
+            request("DELETE", baseUrl + "/api/v1/codes/" + normalized,
                     null, deleteToken.trim(), 0);
         } catch (Throwable ignored) {
         }
+    }
+
+    private static String normalizeShortCodeForPath(String raw) {
+        if (raw == null) {
+            throw new IllegalArgumentException("Short invite code is required.");
+        }
+        String cleaned = raw.trim().replace("-", "").replace(" ", "").toUpperCase();
+        if (cleaned.length() != 8) {
+            throw new IllegalArgumentException("Invalid short invite code format (expected XXXX-XXXX).");
+        }
+        return URLEncoder.encode(cleaned.substring(0, 4) + "-" + cleaned.substring(4));
     }
 
     public void publishCandidates(String sessionId, String role, String peerId, List<DirectCandidate> candidates) throws Exception {

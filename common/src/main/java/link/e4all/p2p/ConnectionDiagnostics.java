@@ -126,14 +126,14 @@ public final class ConnectionDiagnostics {
             return new Diagnosis(
                     Reason.STALE_CODE,
                     tr("text.e4all_minecraft.direct.diag.staleCode",
-                            "This invite code is too old or expired. Ask the host to send a new code."),
+                            "This invite code is too old or expired. Try joining again first. If it still fails, ask the host to send a new code."),
                     false);
         }
         if (containsAny(errorText, "couldn't find an address", "no direct candidates")) {
             return new Diagnosis(
                     Reason.NO_ADDRESS,
                     tr("text.e4all_minecraft.direct.diag.noAddress",
-                            "Couldn't find the host's address. Ask the host to send a new invite code."),
+                            "Couldn't find the host's address. Try joining again first. If it still fails, ask the host to send a new invite code."),
                     false);
         }
 
@@ -197,16 +197,16 @@ public final class ConnectionDiagnostics {
             if (hostIpv6Only && !guestHasGlobalIpv6) {
                 String msg = guestHasPublicIpv4
                         ? tr("text.e4all_minecraft.direct.diag.ipv6HostSwap",
-                                "Your internet and the host's internet aren't compatible (the host only has a public IPv6 address, and you only have IPv4).\nTry hosting the world yourself and having your friend join you instead.")
+                                "Your internet and the host's internet aren't compatible (the host only has a public IPv6 address, and you only have IPv4).\nTry joining again first. If it still fails, try hosting the world yourself and having your friend join you instead.")
                         : tr("text.e4all_minecraft.direct.diag.ipv6Host",
-                                "Your internet and the host's internet aren't compatible (the host only has a public IPv6 address, and you only have IPv4).\nTry switching to another Wi-Fi/network, turning off any VPN, or having your friend host on a different network.");
+                                "Your internet and the host's internet aren't compatible (the host only has a public IPv6 address, and you only have IPv4).\nTry joining again first. If it still fails, try switching to another Wi-Fi/network, turning off any VPN, or having your friend host on a different network.");
                 return new Diagnosis(Reason.IPV6_IPV4_MISMATCH, msg, true);
             }
             if (hostIpv4Only && guestIpv6Only) {
                 return new Diagnosis(
                         Reason.IPV6_IPV4_MISMATCH,
                         tr("text.e4all_minecraft.direct.diag.ipv6Guest",
-                                "Your internet and the host's internet aren't compatible (you are on IPv6 only, and the host only has IPv4).\nTry hosting the world yourself and having your friend join you, or switch to a different Wi-Fi/network."),
+                                "Your internet and the host's internet aren't compatible (you are on IPv6 only, and the host only has IPv4).\nTry joining again first. If it still fails, try hosting the world yourself and having your friend join you, or switch to a different Wi-Fi/network."),
                         true);
             }
         }
@@ -214,7 +214,7 @@ public final class ConnectionDiagnostics {
             return new Diagnosis(
                     Reason.IPV6_IPV4_MISMATCH,
                     tr("text.e4all_minecraft.direct.diag.familyMismatch",
-                            "Your internet and the host's internet aren't compatible (IPv4 vs IPv6).\nTry having the other person host, or switch to a different Wi-Fi/network."),
+                            "Your internet and the host's internet aren't compatible (IPv4 vs IPv6).\nTry joining again first. If it still fails, try having the other person host, or switch to a different Wi-Fi/network."),
                     true);
         }
 
@@ -222,32 +222,32 @@ public final class ConnectionDiagnostics {
             return new Diagnosis(
                     Reason.CGNAT_BOTH,
                     tr("text.e4all_minecraft.direct.diag.cgnatBoth",
-                            "Both you and the host share a restricted internet address (CGNAT), so your devices can't connect directly.\nTry switching off mobile data/hotspot or trying a different Wi-Fi/network."),
+                            "Both you and the host share a restricted internet address (CGNAT), so your devices can't connect directly.\nTry joining again first. If it still fails, try switching off mobile data/hotspot or trying a different Wi-Fi/network."),
                     false);
         }
         if (hostLikelyCgnat) {
             String msg = guestRoutable
                     ? tr("text.e4all_minecraft.direct.diag.cgnatHostSwap",
-                            "The host's internet blocks incoming connections (shared internet address / CGNAT).\nYour internet is set up better for hosting, try hosting the world yourself and having your friend join you.")
+                            "The host's internet blocks incoming connections (shared internet address / CGNAT).\nTry joining again first. If it still fails, try hosting the world yourself and having your friend join you.")
                     : tr("text.e4all_minecraft.direct.diag.cgnatHost",
-                            "The host's internet blocks incoming connections (shared internet address / CGNAT).\nTry having a friend on a home Wi-Fi network host, or ask the host to switch off mobile data/hotspot.");
+                            "The host's internet blocks incoming connections (shared internet address / CGNAT).\nTry joining again first. If it still fails, try having a friend on a home Wi-Fi network host, or ask the host to switch off mobile data/hotspot.");
             return new Diagnosis(Reason.CGNAT_HOST, msg, true);
         }
         if (guestLikelyCgnat && (timedOut || !hasHostIpCandidates || !hostRoutable || containsAny(errorText, "timed out", "timeout", "unreachable"))) {
             String msg = hostRoutable
                     ? tr("text.e4all_minecraft.direct.diag.cgnatGuest",
-                            "Your internet uses a shared address (CGNAT) that can block direct connections.\nSwitch off mobile data/hotspot, turn off any VPN, or try a different Wi-Fi/network.")
+                            "Your internet uses a shared address (CGNAT) that can block direct connections.\nTry joining again first. If it still fails, switch off mobile data/hotspot, turn off any VPN, or try a different Wi-Fi/network.")
                     : tr("text.e4all_minecraft.direct.diag.cgnatGuestSwap",
-                            "Your internet uses a shared address (CGNAT) that can block direct connections.\nTry switching off mobile data/hotspot, turning off any VPN, or having a friend on home Wi-Fi host.");
+                            "Your internet uses a shared address (CGNAT) that can block direct connections.\nTry joining again first. If it still fails, try switching off mobile data/hotspot, turning off any VPN, or having a friend on home Wi-Fi host.");
             return new Diagnosis(Reason.CGNAT_GUEST, msg, false);
         }
 
         if (guestSymmetricNat) {
             String msg = hostRoutable
                     ? tr("text.e4all_minecraft.direct.diag.symmetricNat",
-                            "Your router is blocking the direct connection (strict NAT).\nTry turning off any VPN or switching to another Wi-Fi/network.")
+                            "Your router is blocking the direct connection (strict NAT).\nTry joining again first. If it still fails, try turning off any VPN or switching to another Wi-Fi/network.")
                     : tr("text.e4all_minecraft.direct.diag.symmetricNatSwap",
-                            "Your router is blocking the direct connection (strict NAT).\nTry having the other person host, turning off any VPN, or switching to another Wi-Fi/network.");
+                            "Your router is blocking the direct connection (strict NAT).\nTry joining again first. If it still fails, try having the other person host, turning off any VPN, or switching to another Wi-Fi/network.");
             return new Diagnosis(Reason.SYMMETRIC_NAT, msg, !hostRoutable);
         }
 
@@ -255,7 +255,7 @@ public final class ConnectionDiagnostics {
             return new Diagnosis(
                     Reason.SWAP_HOST_RECOMMENDED,
                     tr("text.e4all_minecraft.direct.diag.swapHost",
-                            "The host's network blocks incoming connections, while yours is open to them.\nTry hosting the world yourself and having the host join you instead."),
+                            "The host's network blocks incoming connections, while yours is open to them.\nTry joining again first. If it still fails, try hosting the world yourself and having the host join you instead."),
                     true);
         }
 
@@ -264,7 +264,7 @@ public final class ConnectionDiagnostics {
             return new Diagnosis(
                     Reason.NO_PUBLIC_ADDRESS,
                     tr("text.e4all_minecraft.direct.diag.noPublicAddress",
-                            "Both your network and the host's network are blocking direct connections.\nTry switching off mobile data/hotspot, turning off any VPN, or having someone on another Wi-Fi network host."),
+                            "Both your network and the host's network are blocking direct connections.\nTry joining again first. If it still fails, try switching off mobile data/hotspot, turning off any VPN, or having someone on another Wi-Fi network host."),
                     false);
         }
 
@@ -272,28 +272,28 @@ public final class ConnectionDiagnostics {
             return new Diagnosis(
                     Reason.CONNECTION_REFUSED,
                     tr("text.e4all_minecraft.direct.diag.refused",
-                            "The host didn't accept the connection. Make sure their world is still open to LAN and ask for a new invite code."),
+                            "The host didn't accept the connection. Try joining again first. If it still fails, make sure their world is still open to LAN and ask for a new invite code."),
                     false);
         }
         if (containsAny(errorText, "permission denied", "eacces", "firewall")) {
             return new Diagnosis(
                     Reason.FIREWALL_BLOCKED,
                             tr("text.e4all_minecraft.direct.diag.firewall",
-                                    "A firewall or antivirus app is blocking the connection. Allow Minecraft/Java through your firewall or turn off any VPN."),
+                                    "A firewall or antivirus app is blocking the connection. Try joining again first. If it still fails, allow Minecraft/Java through your firewall or turn off any VPN."),
                     false);
         }
         if (containsAny(errorText, "network is unreachable", "host is unreachable", "no route to host", "enetunreach", "ehostunreach")) {
             return new Diagnosis(
                     Reason.NETWORK_UNREACHABLE,
                     tr("text.e4all_minecraft.direct.diag.unreachable",
-                            "Couldn't find a path to the host's network. Check your internet, turn off any VPN, or try having the other person host."),
+                            "Couldn't find a path to the host's network. Try joining again first. If it still fails, check your internet, turn off any VPN, or try having the other person host."),
                     true);
         }
         if (cause instanceof ClosedChannelException || containsAny(errorText, "closed before joining", "channel closed")) {
             return new Diagnosis(
                     Reason.CLOSED_EARLY,
                     tr("text.e4all_minecraft.direct.diag.closedEarly",
-                            "The connection closed before you could join. Ask the host for a new invite code, or try having the other person host."),
+                            "The connection closed before you could join. Try joining again first. If it still fails, ask the host for a new invite code, or try having the other person host."),
                     true);
         }
 
@@ -301,13 +301,13 @@ public final class ConnectionDiagnostics {
             return new Diagnosis(
                     Reason.TIMEOUT,
                     tr("text.e4all_minecraft.direct.diag.timeout",
-                            "The host didn't respond in time.\nMake sure their world is still open, turn off any VPN, or try having the other person host."),
+                            "The host didn't respond in time.\nTry joining again first. If it still fails, make sure their world is still open, turn off any VPN, or try having the other person host."),
                     true);
         }
         return new Diagnosis(
                 Reason.UNKNOWN_DIRECT_FAILURE,
                 tr("text.e4all_minecraft.direct.diag.unknown",
-                        "Couldn't connect directly. Make sure the host's world is still open, turn off any VPN, or try having the other person host."),
+                        "Couldn't connect directly. Try joining again first. If it still fails, make sure the host's world is still open, turn off any VPN, or try having the other person host."),
                 true);
     }
 

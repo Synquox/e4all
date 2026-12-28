@@ -1,5 +1,6 @@
 package link.e4all.servers;
 
+import link.e4all.E4allBackgroundScreen;
 import link.e4all.GuestJoinController;
 import link.e4all.Mirror;
 import link.e4all.ScreenWidgetHelper;
@@ -16,7 +17,7 @@ import net.minecraft.network.chat.Component;
 import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-public class ServerPasswordScreen extends Screen {
+public class ServerPasswordScreen extends Screen implements E4allBackgroundScreen {
     private final Screen parent;
     private final String ticket;
     private final String sessionId;

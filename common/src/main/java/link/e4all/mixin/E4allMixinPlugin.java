@@ -28,6 +28,7 @@ public class E4allMixinPlugin implements IMixinConfigPlugin {
     private static final boolean HAS_LEGACY_GUI_MESSAGE_TAG;
     private static final boolean HAS_MODERN_GUI_MESSAGE_TAG;
     private static final int MC_GENERATION = detectMinecraftGeneration();
+    private static final int SCREEN_BACKGROUND_ERA = detectScreenBackgroundEra();
     static {
         boolean hasSignatures = false;
         try {
@@ -140,6 +141,51 @@ public class E4allMixinPlugin implements IMixinConfigPlugin {
         }
     }
 
+    private static int detectScreenBackgroundEra() {
+        try {
+            ClassLoader cl = E4allMixinPlugin.class.getClassLoader();
+            InputStream in = cl.getResourceAsStream("net/minecraft/client/gui/screens/Screen.class");
+            if (in == null) {
+                in = cl.getResourceAsStream("net/minecraft/class_437.class");
+            }
+            if (in == null) {
+                return 0;
+            }
+            boolean[] eras = new boolean[4];
+            try (InputStream stream = in) {
+                new ClassReader(stream).accept(new ClassVisitor(Opcodes.ASM9) {
+                    @Override
+                    public MethodVisitor visitMethod(int access, String name, String descriptor, String signature, String[] exceptions) {
+                        if (!isRenderBackgroundName(name)) {
+                            return null;
+                        }
+                        if (descriptor.startsWith("(Lcom/mojang/blaze3d/vertex/PoseStack;)V")
+                                || descriptor.startsWith("(Lnet/minecraft/class_4587;)V")) {
+                            eras[1] = true;
+                        } else if (descriptor.startsWith("(Lnet/minecraft/client/gui/GuiGraphics;)V")
+                                || descriptor.startsWith("(Lnet/minecraft/class_332;)V")) {
+                            eras[2] = true;
+                        } else if (descriptor.startsWith("(Lnet/minecraft/client/gui/GuiGraphics;IIF)V")
+                                || descriptor.startsWith("(Lnet/minecraft/class_332;IIF)V")) {
+                            eras[3] = true;
+                        }
+                        return null;
+                    }
+                }, ClassReader.SKIP_CODE | ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+            }
+            return eras[3] ? 3 : eras[2] ? 2 : eras[1] ? 1 : 0;
+        } catch (Throwable ignored) {
+            return 0;
+        }
+    }
+
+    private static boolean isRenderBackgroundName(String name) {
+        return "renderBackground".equals(name)
+                || "method_25420".equals(name)
+                || "m_7333_".equals(name)
+                || "m_280273_".equals(name);
+    }
+
     @Override
     public void onLoad(String mixinPackage) {}
 
@@ -188,6 +234,12 @@ public class E4allMixinPlugin implements IMixinConfigPlugin {
         }
         if (mixinClassName.endsWith("WorldOptionsScreenMixin")) {
             return HAS_WORLD_OPTIONS_SCREEN;
+        }
+        if (mixinClassName.endsWith("LegacyScreenRenderPoseMixin")) {
+            return SCREEN_BACKGROUND_ERA == 1;
+        }
+        if (mixinClassName.endsWith("LegacyScreenRenderGuiMixin")) {
+            return SCREEN_BACKGROUND_ERA == 2;
         }
 
         if (mixinClassName.endsWith("CustomPayloadDispatchCodecMixin")

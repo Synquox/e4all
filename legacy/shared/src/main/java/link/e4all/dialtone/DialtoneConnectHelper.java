@@ -440,27 +440,27 @@ public final class DialtoneConnectHelper {
             if (raw != null) return raw;
         }
         if (containsAny(text, "stale", "expired")) {
-            return "This invite code is too old or expired. Ask the host to send a new code.";
+            return "This invite code is too old or expired. Try joining again first. If it still fails, ask the host to send a new code.";
         }
         if (containsAny(text, "address family not supported", "eafnosupport", "protocol not supported")) {
-            return "Your internet and the host's internet aren't compatible (IPv4 vs IPv6).\nTry having the other person host, or switch to a different Wi-Fi/network.";
+            return "Your internet and the host's internet aren't compatible (IPv4 vs IPv6).\nTry joining again first. If it still fails, try having the other person host, or switch to a different Wi-Fi/network.";
         }
         if (containsAny(text, "connection refused", "econnrefused")) {
-            return "The host didn't accept the connection. Make sure their world is still open to LAN and ask for a new invite code.";
+            return "The host didn't accept the connection. Try joining again first. If it still fails, make sure their world is still open to LAN and ask for a new invite code.";
         }
         if (containsAny(text, "permission denied", "eacces", "firewall")) {
-            return "A firewall or antivirus app is blocking the connection. Allow Minecraft/Java through your firewall or turn off any VPN.";
+            return "A firewall or antivirus app is blocking the connection. Try joining again first. If it still fails, allow Minecraft/Java through your firewall or turn off any VPN.";
         }
         if (containsAny(text, "network is unreachable", "host is unreachable", "no route to host", "enetunreach", "ehostunreach")) {
-            return "Couldn't find a path to the host's network. Check your internet, turn off any VPN, or try having the other person host.";
+            return "Couldn't find a path to the host's network. Try joining again first. If it still fails, check your internet, turn off any VPN, or try having the other person host.";
         }
         if (cause instanceof ClosedChannelException || containsAny(text, "closed before joining", "channel closed")) {
-            return "The connection closed before you could join. Ask the host for a new invite code, or try having the other person host.";
+            return "The connection closed before you could join. Try joining again first. If it still fails, ask the host for a new invite code, or try having the other person host.";
         }
         if (timedOut || containsAny(text, "timed out", "timeout")) {
-            return "The host didn't respond in time.\nMake sure their world is still open, turn off any VPN, or try having the other person host.";
+            return "The host didn't respond in time.\nTry joining again first. If it still fails, make sure their world is still open, turn off any VPN, or try having the other person host.";
         }
-        return "Couldn't connect directly. Make sure the host's world is still open, turn off any VPN, or try having the other person host.";
+        return "Couldn't connect directly. Try joining again first. If it still fails, make sure the host's world is still open, turn off any VPN, or try having the other person host.";
     }
 
     private static boolean containsAny(String haystack, String... needles) {

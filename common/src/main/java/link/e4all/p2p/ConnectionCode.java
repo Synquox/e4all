@@ -10,8 +10,33 @@ import java.util.Locale;
 public final class ConnectionCode {
     public static final String PREFIX_V1 = "v1_";
     public static final long DEFAULT_MAX_AGE_MS = 6L * 60L * 60L * 1000L; // 6h
+    private static final String SHORT_CODE_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+    private static final java.security.SecureRandom SHORT_CODE_RNG = new java.security.SecureRandom();
 
     private ConnectionCode() {}
+
+    public static String generateShortCode() {
+        byte[] bytes = new byte[8];
+        SHORT_CODE_RNG.nextBytes(bytes);
+        StringBuilder sb = new StringBuilder(9);
+        for (int i = 0; i < bytes.length; i++) {
+            if (i == 4) sb.append('-');
+            sb.append(SHORT_CODE_ALPHABET.charAt(bytes[i] & 31));
+        }
+        return sb.toString();
+    }
+
+    public static String generateDeleteToken() {
+        byte[] bytes = new byte[24];
+        SHORT_CODE_RNG.nextBytes(bytes);
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+    }
+
+    public static String generateRequestId() {
+        byte[] bytes = new byte[16];
+        SHORT_CODE_RNG.nextBytes(bytes);
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+    }
 
     public enum Kind {
         LONG_DIRECT,

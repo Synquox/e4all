@@ -20,6 +20,52 @@ public final class ScreenWidgetHelper {
             "m_96587_"
     };
 
+    private static final String[] LEGACY_RENDER_BACKGROUND_NAMES = {
+            "renderBackground",
+            "method_25420",
+            "m_7333_",
+            "m_280273_"
+    };
+
+    private static final ClassValue<Method> LEGACY_RENDER_BACKGROUND_METHOD = new ClassValue<>() {
+        @Override
+        protected Method computeValue(Class<?> screenClass) {
+            Class<?> current = screenClass;
+            while (current != null && current != Object.class) {
+                for (Method method : current.getDeclaredMethods()) {
+                    if (method.getParameterCount() == 1 && isLegacyRenderBackgroundName(method.getName())) {
+                        method.setAccessible(true);
+                        return method;
+                    }
+                }
+                current = current.getSuperclass();
+            }
+            return null;
+        }
+    };
+
+    private static boolean isLegacyRenderBackgroundName(String name) {
+        for (String candidate : LEGACY_RENDER_BACKGROUND_NAMES) {
+            if (candidate.equals(name)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static void renderLegacyBackground(Object screen, Object graphics) {
+        if (!(screen instanceof E4allBackgroundScreen) || graphics == null) {
+            return;
+        }
+        try {
+            Method method = LEGACY_RENDER_BACKGROUND_METHOD.get(screen.getClass());
+            if (method != null && method.getParameterTypes()[0].isInstance(graphics)) {
+                method.invoke(screen, graphics);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     public static Component getOnlineModeButtonText() {
         boolean offlineMode = Config.INSTANCE.offlineMode.value();
         boolean uuidFixer = Config.INSTANCE.uuidFixer.value();

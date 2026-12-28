@@ -1,5 +1,6 @@
 package link.e4all.servers;
 
+import link.e4all.E4allBackgroundScreen;
 import link.e4all.Mirror;
 import link.e4all.QuiclimeSession;
 import link.e4all.ScreenWidgetHelper;
@@ -17,7 +18,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 
-public class PasswordProfilesScreen extends Screen {
+public class PasswordProfilesScreen extends Screen implements E4allBackgroundScreen {
     private final Screen parent;
     private EditBox labelInput;
     private EditBox passwordInput;

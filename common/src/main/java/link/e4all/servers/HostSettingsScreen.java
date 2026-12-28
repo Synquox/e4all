@@ -1,5 +1,6 @@
 package link.e4all.servers;
 
+import link.e4all.E4allBackgroundScreen;
 import link.e4all.E4allClient;
 import link.e4all.Mirror;
 import link.e4all.QuiclimeSession;
@@ -18,7 +19,7 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-public class HostSettingsScreen extends Screen {
+public class HostSettingsScreen extends Screen implements E4allBackgroundScreen {
     private final Screen parent;
     private HostSettingsStore.Settings settings;
     private EditBox motdInput;

@@ -1,6 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import worker, { InviteStore, normalizeCode, shardNameForCode, sanitizeMetadata } from "../src/index.js";
+import worker, {
+  InviteStore,
+  normalizeCode,
+  shardNameForCode,
+  legacyShardNameForCode,
+  sanitizeMetadata,
+  sha256Hex,
+} from "../src/index.js";
 
 function cloneRow(row) {
   if (!row) return row;
@@ -16,6 +23,7 @@ function cloneRow(row) {
     lease_expires_at: row.lease_expires_at,
     icon_version: row.icon_version,
     icon_mime: row.icon_mime,
+    request_id: row.request_id,
   };
 }
 
@@ -74,10 +82,17 @@ function createFakeSql() {
         if (row) row.count += 1;
         return { toArray: () => [] };
       }
-      if (q.startsWith("SELECT MIN(EXPIRES_AT)")) {
+      if (q.startsWith("SELECT MIN(EXPIRES_AT) AS NEXT_EXP FROM INVITES")) {
         let min = null;
         for (const v of invites.values()) {
           if (min === null || v.expires_at < min) min = v.expires_at;
+        }
+        return { toArray: () => [{ next_exp: min }] };
+      }
+      if (q.startsWith("SELECT MIN(EXPIRES_AT) AS NEXT_EXP FROM SAVED_CODE_QUOTA")) {
+        let min = null;
+        for (const v of savedQuota.values()) {
+          if (min === null || v < min) min = v;
         }
         return { toArray: () => [{ next_exp: min }] };
       }
@@ -85,14 +100,18 @@ function createFakeSql() {
         const row = invites.get(params[0]);
         return { toArray: () => (row ? [{ expires_at: row.expires_at }] : []) };
       }
+      if (q.startsWith("SELECT EXPIRES_AT FROM SAVED_CODE_QUOTA WHERE CODE =")) {
+        const expiresAt = savedQuota.get(params[0]);
+        return { toArray: () => (expiresAt == null ? [] : [{ expires_at: expiresAt }]) };
+      }
       if (q.startsWith("INSERT OR REPLACE INTO INVITES")) {
         const [
           code, invite, session_id, delete_token_hash, created_at, expires_at,
-          mode, metadata_json, lease_expires_at, icon_version, icon_mime,
+          mode, metadata_json, lease_expires_at, icon_version, icon_mime, request_id,
         ] = params;
         invites.set(code, {
           code, invite, session_id, delete_token_hash, created_at, expires_at,
-          mode, metadata_json, lease_expires_at, icon_version, icon_mime,
+          mode, metadata_json, lease_expires_at, icon_version, icon_mime, request_id,
         });
         return { toArray: () => [] };
       }
@@ -154,6 +173,10 @@ function createFakeSql() {
         if (row) row.metadata_json = params[0];
         return { toArray: () => [] };
       }
+      if (q.startsWith("DELETE FROM SAVED_CODE_QUOTA WHERE CODE =")) {
+        savedQuota.delete(params[0]);
+        return { toArray: () => [] };
+      }
       if (q.startsWith("DELETE FROM SAVED_CODE_QUOTA WHERE EXPIRES_AT <=")) {
         const cutoff = params[0];
         for (const [k, v] of savedQuota) if (v <= cutoff) savedQuota.delete(k);
@@ -161,8 +184,9 @@ function createFakeSql() {
       }
       if (q.startsWith("SELECT COUNT(*) AS CNT FROM SAVED_CODE_QUOTA WHERE EXPIRES_AT >")) {
         const now = params[0];
+        const exclude = q.includes("AND CODE !=") ? params[1] : null;
         let cnt = 0;
-        for (const v of savedQuota.values()) if (v > now) cnt++;
+        for (const [k, v] of savedQuota.entries()) if (v > now && k !== exclude) cnt++;
         return { toArray: () => [{ cnt }] };
       }
       if (q.startsWith("INSERT OR REPLACE INTO SAVED_CODE_QUOTA")) {
@@ -176,6 +200,7 @@ function createFakeSql() {
 
 function createTestEnv(overrides = {}) {
   const objects = new Map();
+  const calls = [];
   const env = {
     DEFAULT_TTL_SECONDS: "3600",
     MAX_TTL_SECONDS: "86400",
@@ -203,13 +228,19 @@ function createTestEnv(overrides = {}) {
               async setAlarm(ts) { alarmAt = ts; },
             },
           };
-          objects.set(id, { instance: new InviteStore(ctx, env), sql, getAlarm: () => alarmAt });
+          const instance = new InviteStore(ctx, env);
+          const originalFetch = instance.fetch.bind(instance);
+          instance.fetch = async (request) => {
+            calls.push({ id, path: new URL(request.url).pathname });
+            return originalFetch(request);
+          };
+          objects.set(id, { instance, sql, getAlarm: () => alarmAt });
         }
         return objects.get(id).instance;
       },
     },
   };
-  return { env, objects };
+  return { env, objects, calls };
 }
 
 const SAMPLE_PNG = new Uint8Array([
@@ -235,7 +266,7 @@ test("health reports invite-code-only and relaysGameData=false", async () => {
   const body = await res.json();
   assert.equal(body.service, "e4all-invite-code-worker");
   assert.equal(body.relaysGameData, false);
-  assert.equal(body.sharding, "code-prefix-2char");
+  assert.equal(body.sharding, "code-prefix-1char");
   assert.equal(body.passwordStorage, "none");
   assert.equal(body.reusableCodes, true);
   assert.equal(body.maxSavedTtlSeconds, 30 * 86400);
@@ -605,6 +636,199 @@ test("max 3 saved codes per IP enforced, session codes still allowed", async () 
   // Session codes remain allowed after hitting the saved-code cap.
   const session = await createCode(env, { invite: "v1_SESSION_TICKET_12345", mode: "session" }, ip);
   assert.equal(session.res.status, 201);
+});
+
+test("create checks legacy shard, supports client code/requestId idempotency, and records saved quota once", async () => {
+  const { env, calls, objects } = createTestEnv();
+  const payload = {
+    invite: "v1_CLIENT_CODE_TICKET_12345",
+    sessionId: "session_client1",
+    mode: "saved",
+    code: "AB12-CD34",
+    requestId: "req-12345678",
+  };
+  const first = await createCode(env, payload, "198.51.100.10");
+  assert.equal(first.res.status, 201);
+  assert.equal(first.body.code, "AB12-CD34");
+  assert.equal(first.body.requestId, "req-12345678");
+  assert.ok(first.body.deleteToken);
+  assert.deepEqual(
+    calls.map((c) => c.path).sort(),
+    ["/api/v1/codes/AB12-CD34", "/internal/codes", "/internal/guard/create"]
+  );
+  assert.equal(calls.find((c) => c.path === "/api/v1/codes/AB12-CD34").id, "shard:AB");
+
+  const guardObj = objects.get("rl:" + (await import("node:crypto")).createHash("sha256")
+    .update("ip:198.51.100.10").digest("hex").slice(0, 24));
+  assert.ok(guardObj);
+  assert.equal(guardObj.sql.savedQuota.has("AB12-CD34"), true);
+
+  const retry = await createCode(env, { ...payload, deleteToken: first.body.deleteToken }, "198.51.100.10");
+  assert.equal(retry.res.status, 200);
+  assert.equal(retry.body.idempotent, true);
+  assert.equal(retry.body.code, "AB12-CD34");
+  assert.equal(retry.body.deleteToken, first.body.deleteToken);
+  assert.equal(calls.filter((c) => c.path === "/internal/guard/create").length, 1);
+
+  const hijack = await createCode(env, { ...payload, requestId: "different-req-id", deleteToken: "another_valid_token_123456" }, "198.51.100.10");
+  assert.equal(hijack.res.status, 409);
+  assert.equal(hijack.body.error, "code_collision");
+  assert.equal(guardObj.sql.savedQuota.has("AB12-CD34"), true);
+  const second = await createCode(env, { ...payload, code: "CD34-EF56", requestId: "req-second" }, "198.51.100.10");
+  assert.equal(second.res.status, 201);
+  const third = await createCode(env, { ...payload, code: "EF56-GH78", requestId: "req-third" }, "198.51.100.10");
+  assert.equal(third.res.status, 201);
+  const fourth = await createCode(env, { ...payload, code: "GH78-JK90", requestId: "req-fourth" }, "198.51.100.10");
+  assert.equal(fourth.res.status, 429);
+  assert.equal(fourth.body.error, "saved_code_limit_reached");
+});
+
+test("internal create route rejects malformed invite/token/session metadata", async () => {
+  const { env } = createTestEnv();
+  const stub = env.INVITE_STORE.get(shardNameForCode("AB12-CD34"));
+  const post = (body) => stub.fetch(new Request("https://internal/internal/codes", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  }));
+  const validHash = "a".repeat(64);
+  const base = {
+    code: "AB12-CD34",
+    invite: "v1_INTERNAL_VALID_TICKET_123",
+    deleteTokenHash: validHash,
+  };
+
+  const badInvite = await post({ ...base, invite: "not_v1" });
+  assert.equal(badInvite.status, 400);
+  assert.equal((await badInvite.json()).error, "invalid_invite_payload");
+
+  const badHash = await post({ ...base, deleteTokenHash: "xyz" });
+  assert.equal(badHash.status, 400);
+  assert.equal((await badHash.json()).error, "invalid_delete_token_hash");
+
+  const badSession = await post({ ...base, sessionId: "bad session!" });
+  assert.equal(badSession.status, 400);
+  assert.equal((await badSession.json()).error, "invalid_session_id");
+
+  const badRequestId = await post({ ...base, requestId: "x".repeat(200) });
+  assert.equal(badRequestId.status, 400);
+  assert.equal((await badRequestId.json()).error, "invalid_request_id");
+
+  const ok = await post({ ...base, requestId: "req-1" });
+  assert.equal(ok.status, 201);
+});
+
+test("invite cleanup alarms are batched to 6h boundaries", async () => {
+  const { env, objects } = createTestEnv();
+  const { body: created } = await createCode(env, {
+    invite: "v1_BATCH_ALARM_TICKET_1234",
+    ttlSeconds: 300,
+  });
+  const shardObj = objects.get(shardNameForCode(created.code));
+  const alarmAt = shardObj.getAlarm();
+  const batch = 6 * 60 * 60_000;
+  assert.ok(alarmAt != null);
+  assert.equal(alarmAt % batch, 0);
+  assert.ok(alarmAt >= created.expiresAt + 10 * 60_000);
+
+  shardObj.sql.invites.get(created.code).expires_at = Date.now() - 11 * 60_000;
+  await shardObj.instance.alarm();
+  assert.equal(shardObj.sql.invites.size, 0);
+});
+
+test("existing codes on legacy 2-char shards are found through fallback", async () => {
+  const { env, objects } = createTestEnv();
+  const code = "AB12-CD34";
+  const token = "legacy_token_1234567890";
+  const legacyStub = env.INVITE_STORE.get(legacyShardNameForCode(code));
+  const created = await legacyStub.fetch(new Request("https://internal/internal/codes", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      code,
+      invite: "v1_LEGACY_TICKET_123456",
+      sessionId: "session_legacy1",
+      deleteTokenHash: await sha256Hex(token),
+    }),
+  }));
+  assert.equal(created.status, 201);
+
+  const lookup = await worker.fetch(new Request(`https://invite.test/api/v1/codes/${code}`), env);
+  assert.equal(lookup.status, 200);
+  assert.equal((await lookup.json()).invite, "v1_LEGACY_TICKET_123456");
+
+  const hb = await worker.fetch(new Request(`https://invite.test/api/v1/codes/${code}/heartbeat`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ sessionId: "session_legacy1", leaseSeconds: 300 }),
+  }), env);
+  assert.equal(hb.status, 200);
+  assert.ok((await hb.json()).leaseExpiresAt > Date.now() + 200_000);
+
+  const duplicate = await createCode(env, {
+    invite: "v1_DUPLICATE_TICKET_123456",
+    code,
+    requestId: "new-req-legacy",
+    mode: "saved",
+  }, "198.51.100.77");
+  assert.equal(duplicate.res.status, 409);
+  assert.equal(duplicate.body.error, "code_collision");
+  const primary = objects.get("shard:A");
+  assert.ok(!primary || primary.sql.invites.size === 0);
+});
+
+test("expired legacy codes are recreated on their legacy shard and probe errors fail closed", async () => {
+  const { env, objects, calls } = createTestEnv();
+  const code = "AB12-CD34";
+  const legacyStub = env.INVITE_STORE.get(legacyShardNameForCode(code));
+  const legacyObj = objects.get(legacyShardNameForCode(code));
+  const initial = await legacyStub.fetch(new Request("https://internal/internal/codes", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      code,
+      invite: "v1_LEGACY_EXPIRED_TICKET_123",
+      sessionId: "session_legacy2",
+      deleteTokenHash: await sha256Hex("legacy_token_1234567890"),
+    }),
+  }));
+  assert.equal(initial.status, 201);
+  legacyObj.sql.invites.get(code).expires_at = Date.now() - 1000;
+
+  const recreated = await createCode(env, {
+    invite: "v1_RECREATED_TICKET_123456",
+    code,
+    requestId: "req-recreate",
+  }, "198.51.100.78");
+  assert.equal(recreated.res.status, 201);
+  assert.equal(recreated.body.code, code);
+  assert.equal(legacyObj.sql.invites.get(code).invite, "v1_RECREATED_TICKET_123456");
+  const primary = objects.get("shard:A");
+  assert.ok(!primary || primary.sql.invites.size === 0);
+
+  const baseStore = env.INVITE_STORE;
+  env.INVITE_STORE = {
+    idFromName: baseStore.idFromName,
+    get(id) {
+      if (id === "shard:CD") {
+        return {
+          async fetch() {
+            return new Response(JSON.stringify({ error: "service_unavailable" }), { status: 503 });
+          },
+        };
+      }
+      return baseStore.get(id);
+    },
+  };
+  calls.length = 0;
+  const failed = await createCode(env, {
+    invite: "v1_PROBE_FAILURE_TICKET_123",
+    code: "CD34-EF56",
+    requestId: "req-probe-fail",
+  }, "198.51.100.78");
+  assert.equal(failed.res.status, 503);
+  assert.equal(failed.body.error, "service_unavailable");
+  assert.equal(calls.filter((c) => c.path === "/internal/codes").length, 0);
 });
 
 test("concurrent invite creations succeed without conflicts", async () => {

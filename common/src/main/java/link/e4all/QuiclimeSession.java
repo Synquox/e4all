@@ -45,6 +45,8 @@ public class QuiclimeSession {
     private static final int LEASE_SECONDS = 43_200; // 12 hours
     private static final long HEARTBEAT_INTERVAL_SECONDS = 36_000L; // 10 hours
     private static final long heartbeatFailureBackoffMs = 5_000L;
+    private static final long INVITE_CHANNEL_WAIT_MS = 2500L;
+    private static final int MAX_INVITE_CODE_COLLISION_RETRIES = 3;
 
     final ChannelHandler handler;
     final EventLoopGroup group;
@@ -98,6 +100,7 @@ public class QuiclimeSession {
     private volatile PasswordAuthGate passwordAuthGate = null;
     private volatile BackendClients.ServerMetadata publicMetadata = BackendClients.ServerMetadata.empty();
     private volatile String publishedInviteCode;
+    private volatile boolean inviteOriginWs;
     private volatile ScheduledFuture<?> heartbeatFuture;
     private volatile long lastHeartbeatFailureMs = 0L;
 
@@ -393,6 +396,9 @@ public class QuiclimeSession {
             LOGGER.info("e4all: direct P2P session started; Long Connection Code issued (length={}, candidates={})",
                     shareCode.length(), discoveredCandidates.size());
             notifyShareCode(shareCode);
+            if (first) {
+                maybeAutoRequestShortInvite();
+            }
         } else {
             LOGGER.info("e4all: direct P2P Long Connection Code updated (length={}, candidates={})",
                     shareCode.length(), discoveredCandidates.size());
@@ -453,6 +459,18 @@ public class QuiclimeSession {
         }
     }
 
+    private void maybeAutoRequestShortInvite() {
+        if (!this.savedMode || this.shortInviteCode != null) {
+            return;
+        }
+        ShortInviteRequestResult result = requestShortInviteAsync();
+        if (result != ShortInviteRequestResult.STARTED
+                && result != ShortInviteRequestResult.ALREADY_EXISTS
+                && result != ShortInviteRequestResult.IN_PROGRESS) {
+            LOGGER.debug("e4all: automatic short invite code request skipped ({})", result);
+        }
+    }
+
     public ShortInviteRequestResult requestShortInviteAsync() {
         if (stopInitiated.get()) {
             return ShortInviteRequestResult.STOPPED;
@@ -483,6 +501,40 @@ public class QuiclimeSession {
         return ShortInviteRequestResult.STARTED;
     }
 
+    private HolePunchCoordinator.HostHandle awaitInviteHostHandle() {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(INVITE_CHANNEL_WAIT_MS);
+        while (!stopInitiated.get()) {
+            HolePunchCoordinator.HostHandle handle = this.holePunchHandle;
+            if (handle != null) {
+                long remainingNanos = deadline - System.nanoTime();
+                long remainingMs = remainingNanos <= 0L
+                        ? 0L
+                        : Math.max(1L, TimeUnit.NANOSECONDS.toMillis(remainingNanos));
+                return handle.awaitInviteReady(remainingMs) ? handle : null;
+            }
+            long remainingNanos = deadline - System.nanoTime();
+            if (remainingNanos <= 0L) {
+                return null;
+            }
+            try {
+                Thread.sleep(Math.min(25L, Math.max(1L, TimeUnit.NANOSECONDS.toMillis(remainingNanos))));
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                return null;
+            }
+        }
+        return null;
+    }
+
+    private static BackendClients.BackendException inviteFrameFailure(
+            HolePunchCoordinator.InviteFrameException ife,
+            String fallbackMessage
+    ) {
+        String code = ife.errorCode() == null || ife.errorCode().isBlank() ? "invite_error" : ife.errorCode();
+        String message = ife.getMessage() == null || ife.getMessage().isBlank() ? fallbackMessage : ife.getMessage();
+        return new BackendClients.BackendException(ife.status(), code, message);
+    }
+
     private void registerShortInviteTask(String longCode, String sessionId) {
         try {
             if (stopInitiated.get()) {
@@ -498,24 +550,42 @@ public class QuiclimeSession {
             boolean dbg = debugLogging();
             boolean saved = this.savedMode;
             String reuseCode = saved ? settings.reuseSavedCode : null;
+            HolePunchCoordinator.HostHandle wsHandle = awaitInviteHostHandle();
             String createdCode = null;
             String deleteToken = null;
             long expiresAtMs = 0L;
             long createdAtMs = 0L;
             boolean bound = false;
+            boolean originWs = false;
             try {
                 if (reuseCode != null) {
                     HostCodeStore.SavedCode savedRecord = HostCodeStore.get(reuseCode);
                     String token = HostCodeStore.getDeleteToken(reuseCode);
                     if (savedRecord != null && token != null && !savedRecord.isExpired()) {
                         try {
-                            BackendClients.ResolvedInvite boundInvite = client.bindSession(
-                                    reuseCode, token, longCode, sessionId, metadata, LEASE_SECONDS);
+                            BackendClients.ResolvedInvite boundInvite = null;
+                            boolean bindViaWs = false;
+                            if (wsHandle != null) {
+                                try {
+                                    boundInvite = wsHandle.bindInvite(
+                                            reuseCode, token, longCode, sessionId, metadata, LEASE_SECONDS);
+                                    bindViaWs = true;
+                                } catch (HolePunchCoordinator.InviteFramesUnsupportedException ue) {
+                                    wsHandle = null;
+                                } catch (HolePunchCoordinator.InviteFrameException ife) {
+                                    throw inviteFrameFailure(ife, "Invite-Code server rejected the saved-code bind.");
+                                }
+                            }
+                            if (boundInvite == null) {
+                                boundInvite = client.bindSession(
+                                        reuseCode, token, longCode, sessionId, metadata, LEASE_SECONDS);
+                            }
                             createdCode = reuseCode;
                             deleteToken = token;
                             expiresAtMs = boundInvite.expiresAtMs();
                             createdAtMs = boundInvite.createdAtMs();
                             bound = true;
+                            originWs = bindViaWs;
                             HostCodeStore.update(reuseCode,
                                     boundInvite.createdAtMs() > 0 ? boundInvite.createdAtMs() : savedRecord.createdAtMs,
                                     boundInvite.expiresAtMs() > 0 ? boundInvite.expiresAtMs() : savedRecord.expiresAtMs);
@@ -540,16 +610,49 @@ public class QuiclimeSession {
                     int ttlSeconds = saved
                             ? Math.max(60, Math.min(PasswordProfileStore.clampDays(settings.savedTtlDays) * 86_400, 30 * 86_400))
                             : sessionInviteTtlSeconds();
-                    BackendClients.CreatedInvite created = client.createInviteRecord(
-                            longCode,
-                            sessionId,
-                            ttlSeconds,
-                            saved ? "saved" : "session",
-                            metadata,
-                            LEASE_SECONDS
-                    );
+                    String mode = saved ? "saved" : "session";
+                    BackendClients.CreatedInvite created = null;
+                    for (int attempt = 0; attempt < MAX_INVITE_CODE_COLLISION_RETRIES && created == null; attempt++) {
+                        String candidateCode = ConnectionCode.generateShortCode();
+                        String candidateToken = ConnectionCode.generateDeleteToken();
+                        String requestId = ConnectionCode.generateRequestId();
+                        if (wsHandle != null) {
+                            try {
+                                created = wsHandle.createInvite(
+                                        longCode, sessionId, ttlSeconds, mode, metadata, LEASE_SECONDS,
+                                        candidateCode, candidateToken, requestId);
+                                originWs = true;
+                            } catch (HolePunchCoordinator.InviteFramesUnsupportedException ue) {
+                                wsHandle = null;
+                            } catch (HolePunchCoordinator.InviteFrameException ife) {
+                                if ("code_collision".equals(ife.errorCode())
+                                        && attempt + 1 < MAX_INVITE_CODE_COLLISION_RETRIES) {
+                                    continue;
+                                }
+                                throw inviteFrameFailure(ife, "Invite-Code server rejected invite creation.");
+                            }
+                        }
+                        if (created == null) {
+                            try {
+                                created = client.createInviteRecord(
+                                        longCode, sessionId, ttlSeconds, mode, metadata, LEASE_SECONDS,
+                                        candidateCode, candidateToken, requestId);
+                                originWs = false;
+                            } catch (BackendClients.BackendException be) {
+                                if ("code_collision".equals(be.errorCode())
+                                        && attempt + 1 < MAX_INVITE_CODE_COLLISION_RETRIES) {
+                                    continue;
+                                }
+                                throw be;
+                            }
+                        }
+                    }
+                    if (created == null) {
+                        throw new BackendClients.BackendException(503, "code_generation_exhausted",
+                                "Could not allocate a unique Short Invite Code.");
+                    }
                     createdCode = created.code();
-                    deleteToken = created.deleteToken();
+                    deleteToken = created.deleteToken() != null ? created.deleteToken() : null;
                     expiresAtMs = created.expiresAtMs();
                     createdAtMs = System.currentTimeMillis();
                     if (saved) {
@@ -563,6 +666,7 @@ public class QuiclimeSession {
                 this.shortInviteDeleteToken = deleteToken;
                 this.shortInviteExpiresAtMs = expiresAtMs;
                 this.publishedInviteCode = longCode;
+                this.inviteOriginWs = originWs;
                 DialtoneTicketCache.invalidate(createdCode);
                 if (saved) {
                     try {
@@ -641,9 +745,27 @@ public class QuiclimeSession {
                 return;
             }
             try {
-                BackendClients.InviteCodeClient client = newInviteClient(url);
-                BackendClients.ResolvedInvite bound = client.bindSession(
-                        code, token, longCode, sessionId, this.publicMetadata, LEASE_SECONDS);
+                BackendClients.ResolvedInvite bound = null;
+                boolean bindViaWs = false;
+                HolePunchCoordinator.HostHandle handle = this.holePunchHandle;
+                if (handle != null && handle.awaitInviteReady(500L)) {
+                    try {
+                        bound = handle.bindInvite(code, token, longCode, sessionId, this.publicMetadata, LEASE_SECONDS);
+                        bindViaWs = true;
+                    } catch (HolePunchCoordinator.InviteFramesUnsupportedException ignored) {
+                        bound = null;
+                    } catch (HolePunchCoordinator.InviteFrameException ife) {
+                        throw inviteFrameFailure(ife, "Invite-Code server rejected saved-code rebind.");
+                    }
+                }
+                if (bound == null) {
+                    BackendClients.InviteCodeClient client = newInviteClient(url);
+                    bound = client.bindSession(code, token, longCode, sessionId, this.publicMetadata, LEASE_SECONDS);
+                    bindViaWs = false;
+                }
+                if (bindViaWs) {
+                    this.inviteOriginWs = true;
+                }
                 this.publishedInviteCode = longCode;
                 DialtoneTicketCache.invalidate(code);
                 if (this.savedMode && bound.expiresAtMs() > 0) {
@@ -666,6 +788,7 @@ public class QuiclimeSession {
         boolean longCodeChanged = false;
         synchronized (this) {
             this.hostSettings = latest;
+            this.savedMode = latest.isSavedMode();
             oldGate = this.passwordAuthGate;
             this.passwordAuthGate = newGate;
             this.publicMetadata = buildMetadata(latest, newGate != null);
@@ -718,6 +841,7 @@ public class QuiclimeSession {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("Interrupted while publishing server settings.");
         }
+        maybeAutoRequestShortInvite();
     }
 
     private static String describeError(Throwable t) {
@@ -738,7 +862,21 @@ public class QuiclimeSession {
         BackendClients.ServerMetadata metadata = this.publicMetadata;
         Exception failure = null;
         try {
-            client.updateMetadata(code, token, metadata);
+            boolean updatedViaWs = false;
+            HolePunchCoordinator.HostHandle handle = this.holePunchHandle;
+            if (handle != null && handle.awaitInviteReady(500L)) {
+                try {
+                    handle.updateInviteMetadata(code, token, metadata);
+                    updatedViaWs = true;
+                } catch (HolePunchCoordinator.InviteFramesUnsupportedException ignored) {
+                    updatedViaWs = false;
+                } catch (HolePunchCoordinator.InviteFrameException ife) {
+                    throw inviteFrameFailure(ife, "Invite-Code server rejected metadata update.");
+                }
+            }
+            if (!updatedViaWs) {
+                client.updateMetadata(code, token, metadata);
+            }
         } catch (Throwable t) {
             LOGGER.warn("e4all: could not update invite metadata: {}", describeError(t));
             failure = t instanceof Exception e ? e : new RuntimeException(describeError(t), t);
@@ -746,8 +884,28 @@ public class QuiclimeSession {
         boolean longCodeChanged = longCode != null && !longCode.equals(this.publishedInviteCode);
         if (longCodeChanged) {
             try {
-                BackendClients.ResolvedInvite bound = client.bindSession(
-                        code, token, longCode, this.signalingSessionId, metadata, LEASE_SECONDS);
+                BackendClients.ResolvedInvite bound = null;
+                boolean bindViaWs = false;
+                HolePunchCoordinator.HostHandle handle = this.holePunchHandle;
+                if (handle != null && handle.awaitInviteReady(500L)) {
+                    try {
+                        bound = handle.bindInvite(code, token, longCode, this.signalingSessionId,
+                                metadata, LEASE_SECONDS);
+                        bindViaWs = true;
+                    } catch (HolePunchCoordinator.InviteFramesUnsupportedException ignored) {
+                        bound = null;
+                    } catch (HolePunchCoordinator.InviteFrameException ife) {
+                        throw inviteFrameFailure(ife, "Invite-Code server rejected session rebind.");
+                    }
+                }
+                if (bound == null) {
+                    bound = client.bindSession(
+                            code, token, longCode, this.signalingSessionId, metadata, LEASE_SECONDS);
+                    bindViaWs = false;
+                }
+                if (bindViaWs) {
+                    this.inviteOriginWs = true;
+                }
                 this.publishedInviteCode = longCode;
                 DialtoneTicketCache.invalidate(code);
                 if (this.savedMode && bound.expiresAtMs() > 0) {
@@ -790,7 +948,21 @@ public class QuiclimeSession {
                 return;
             }
             try {
-                newInviteClient(url).heartbeat(code, token, sessionId, LEASE_SECONDS);
+                boolean heartbeatViaWs = false;
+                HolePunchCoordinator.HostHandle handle = this.holePunchHandle;
+                if (handle != null && handle.awaitInviteReady(750L)) {
+                    try {
+                        handle.heartbeatInvite(code, token, sessionId, LEASE_SECONDS);
+                        heartbeatViaWs = true;
+                    } catch (HolePunchCoordinator.InviteFramesUnsupportedException ignored) {
+                        heartbeatViaWs = false;
+                    } catch (HolePunchCoordinator.InviteFrameException ife) {
+                        throw inviteFrameFailure(ife, "Invite-Code heartbeat was rejected.");
+                    }
+                }
+                if (!heartbeatViaWs) {
+                    newInviteClient(url).heartbeat(code, token, sessionId, LEASE_SECONDS);
+                }
                 lastHeartbeatFailureMs = 0L;
             } catch (BackendClients.BackendException be) {
                 lastHeartbeatFailureMs = now;
@@ -894,7 +1066,7 @@ public class QuiclimeSession {
         });
     }
 
-    private void cleanupOptionalBackendsAsync() {
+    private void cleanupOptionalBackendsAsync(HolePunchCoordinator.HostHandle handleToClose) {
         cancelHeartbeat();
 
         String inviteUrl = inviteServiceUrl();
@@ -911,41 +1083,87 @@ public class QuiclimeSession {
         try {
             // read fields when this actually runs so a racing stop() still cleans up the code
             backendExecutor.execute(() -> {
-                cancelHeartbeat();
-                final String code = this.shortInviteCode;
-                final String delToken = this.shortInviteDeleteToken;
-                final String sigSession = this.signalingSessionId;
-                final boolean wasSaved = this.savedMode;
-                this.shortInviteCode = null;
-                this.shortInviteDeleteToken = null;
-                this.shortInviteExpiresAtMs = 0L;
-                this.publishedInviteCode = null;
-                this.signalingSessionId = null;
-                if (code != null && delToken != null && finalInviteUrl != null) {
-                    DialtoneTicketCache.invalidate(code);
-                    try {
-                        BackendClients.InviteCodeClient client = new BackendClients.InviteCodeClient(finalInviteUrl, finalTimeout, 0);
-                        if (wasSaved) {
-                            // keep reserved code, just clear the old ticket
-                            BackendClients.DeactivateResult result = client.deactivate(code, delToken, sigSession);
-                            if (result.mismatch()) {
-                                LOGGER.debug("e4all: saved code '{}' is owned by a newer session; not deactivating it.", code);
+                try {
+                    cancelHeartbeat();
+                    final String code = this.shortInviteCode;
+                    final String delToken = this.shortInviteDeleteToken;
+                    final String sigSession = this.signalingSessionId;
+                    final boolean wasSaved = this.savedMode;
+                    this.shortInviteCode = null;
+                    this.shortInviteDeleteToken = null;
+                    this.shortInviteExpiresAtMs = 0L;
+                    this.publishedInviteCode = null;
+                    this.signalingSessionId = null;
+                    this.inviteOriginWs = false;
+                    boolean hasInvite = code != null && delToken != null && finalInviteUrl != null;
+                    boolean hasSignal = sigSession != null && finalSigUrl != null && !finalSigUrl.isBlank();
+                    boolean cleanedOverWs = false;
+                    if ((hasInvite || hasSignal) && handleToClose != null) {
+                        if (handleToClose.awaitInviteReady(hasInvite ? 500L : 250L)) {
+                            try {
+                                handleToClose.endSession(
+                                        hasInvite ? code : null,
+                                        hasInvite ? delToken : null,
+                                        hasInvite ? (wasSaved ? "deactivate" : "delete") : null,
+                                        hasInvite ? sigSession : null,
+                                        wasSaved ? "saved" : "session");
+                                cleanedOverWs = true;
+                            } catch (HolePunchCoordinator.InviteFramesUnsupportedException ignored) {
+                                cleanedOverWs = false;
+                            } catch (HolePunchCoordinator.InviteFrameException ife) {
+                                LOGGER.debug("e4all: WebSocket session cleanup was rejected ({}); falling back to HTTP cleanup.",
+                                        ife.errorCode());
+                                cleanedOverWs = false;
+                            } catch (Throwable t) {
+                                LOGGER.debug("e4all: WebSocket session cleanup failed ({}); falling back to HTTP cleanup.",
+                                        t.getMessage());
+                                cleanedOverWs = false;
                             }
-                        } else {
-                            client.deleteInvite(code, delToken);
                         }
-                    } catch (Throwable t) {
-                        LOGGER.debug("e4all: could not clean up invite code '{}': {}", code, t.getMessage());
                     }
-                }
-                if (sigSession != null && finalSigUrl != null && !finalSigUrl.isBlank()) {
-                    try {
-                        new BackendClients.SignalingClient(finalSigUrl, finalTimeout, 0).clearSession(sigSession);
-                    } catch (Throwable ignored) {
+                    if (!cleanedOverWs) {
+                        if (hasInvite) {
+                            DialtoneTicketCache.invalidate(code);
+                            try {
+                                BackendClients.InviteCodeClient client = new BackendClients.InviteCodeClient(finalInviteUrl, finalTimeout, 0);
+                                if (wasSaved) {
+                                    // keep reserved code, just clear the old ticket
+                                    BackendClients.DeactivateResult result = client.deactivate(code, delToken, sigSession);
+                                    if (result.mismatch()) {
+                                        LOGGER.debug("e4all: saved code '{}' is owned by a newer session; not deactivating it.", code);
+                                    }
+                                } else {
+                                    client.deleteInvite(code, delToken);
+                                }
+                            } catch (Throwable t) {
+                                LOGGER.debug("e4all: could not clean up invite code '{}': {}", code, t.getMessage());
+                            }
+                        }
+                        if (hasSignal) {
+                            try {
+                                new BackendClients.SignalingClient(finalSigUrl, finalTimeout, 0).clearSession(sigSession);
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                    } else if (hasInvite) {
+                        DialtoneTicketCache.invalidate(code);
+                    }
+                } finally {
+                    if (handleToClose != null) {
+                        try {
+                            handleToClose.close();
+                        } catch (Throwable ignored) {
+                        }
                     }
                 }
             });
         } catch (Throwable ignored) {
+            if (handleToClose != null) {
+                try {
+                    handleToClose.close();
+                } catch (Throwable ignored2) {
+                }
+            }
         }
         try {
             backendExecutor.shutdown();
@@ -975,7 +1193,8 @@ public class QuiclimeSession {
                 hideDomain = Config.INSTANCE.hideDomainInChat.value();
             } catch (Throwable ignored) {}
             boolean offerShortInvite = inviteServiceUrl() != null && shortInviteCode == null;
-            Component box = HostedWorldChatBox.create(shareCode, localPort(), isOffline, isUuidFix, hideDomain, offerShortInvite);
+            Component box = HostedWorldChatBox.create(shareCode, localPort(), isOffline, isUuidFix, hideDomain,
+                    offerShortInvite && !savedMode);
             Mirror.addMessage(box);
         } catch (Throwable t) {
             LOGGER.debug("e4all: could not send share code chat message", t);
@@ -1006,10 +1225,7 @@ public class QuiclimeSession {
             hp = this.holePunchHandle;
             this.holePunchHandle = null;
         }
-        if (hp != null) {
-            hp.close();
-        }
-        cleanupOptionalBackendsAsync();
+        cleanupOptionalBackendsAsync(hp);
         DialtoneServerChannel dsc = this.dialtoneChannel;
         this.dialtoneChannel = null;
         Runnable destroyGate = () -> {

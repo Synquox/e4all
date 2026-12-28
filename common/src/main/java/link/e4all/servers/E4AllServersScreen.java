@@ -1,6 +1,7 @@
 package link.e4all.servers;
 
 import link.e4all.Config;
+import link.e4all.E4allBackgroundScreen;
 import link.e4all.E4allJoinScreen;
 import link.e4all.E4allClient;
 import link.e4all.GuestJoinController;
@@ -24,7 +25,7 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-public class E4AllServersScreen extends Screen {
+public class E4AllServersScreen extends Screen implements E4allBackgroundScreen {
     private static final String[] SPINNER = {"|", "/", "-", "\\"};
 
     private final Screen parent;

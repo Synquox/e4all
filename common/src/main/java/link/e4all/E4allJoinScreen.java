@@ -19,7 +19,7 @@ import net.minecraft.network.chat.Component;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-public class E4allJoinScreen extends Screen {
+public class E4allJoinScreen extends Screen implements E4allBackgroundScreen {
     public enum Mode {
         ADD_SERVER,
         DIRECT_CONNECT
