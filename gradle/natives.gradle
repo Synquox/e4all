@@ -13,12 +13,13 @@ import java.time.Duration
 // against the checked-in SHA-256 lock, and stages the libraries as mod
 // resources. The mod itself never downloads natives at runtime.
 
-def nativeLock = rootProject.layout.projectDirectory.file("gradle/natives.lock")
+def configuredLock = project.findProperty("e4allNativeLock")
+def nativeLock = configuredLock ? project.file(configuredLock) : rootProject.file("gradle/natives.lock")
 def nativeResourcesRoot = project.layout.buildDirectory.dir("generated/natives/resources")
 def nativeStagingDir = nativeResourcesRoot.map { it.dir("assets/e4all/natives") }
 def nativeCacheDir = gradle.gradleUserHomeDir.toPath().resolve("caches").resolve("e4all-natives")
 
-def nativePlatforms = [
+def defaultNativePlatforms = [
     "windows-x64": "dll",
     "windows-aarch64": "dll",
     "linux-x64": "so",
@@ -27,6 +28,16 @@ def nativePlatforms = [
     "macos-aarch64": "dylib",
     "android-arm64-v8a": "so",
 ]
+def configuredPlatforms = project.findProperty("e4allNativePlatforms")
+def nativePlatforms = defaultNativePlatforms
+if (configuredPlatforms != null) {
+    def requested = configuredPlatforms.toString().split(",").collect { it.trim() } as Set
+    def unknown = requested.findAll { !defaultNativePlatforms.containsKey(it) }
+    if (unknown) {
+        throw new GradleException("Unknown native platform(s): ${unknown.join(', ')}")
+    }
+    nativePlatforms = defaultNativePlatforms.findAll { key, _ -> requested.contains(key) }
+}
 
 def sha256Hex = { Path path ->
     def digest = MessageDigest.getInstance("SHA-256")
@@ -48,7 +59,7 @@ def stageNatives = tasks.register("stageNatives") {
 
     doLast {
         def lock = new Properties()
-        nativeLock.asFile.withInputStream { lock.load(it) }
+        nativeLock.withInputStream { lock.load(it) }
 
         def version = lock.getProperty("version")?.trim()
         if (!version) {

@@ -309,4 +309,10 @@ public final class NativeDownloader {
             lastError = error.toString();
         }
     }
+
+    public static void recordHashResult(String result) {
+        if (result != null) {
+            lastHashResult = result;
+        }
+    }
 }

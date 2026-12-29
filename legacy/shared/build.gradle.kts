@@ -24,3 +24,8 @@ dependencies {
 tasks.withType(JavaCompile::class.java) {
     options.encoding = "UTF-8"
 }
+
+extensions.extraProperties["e4allNativeLock"] = file("../../gradle/natives.lock")
+extensions.extraProperties["e4allNativePlatforms"] =
+    "windows-x64,windows-aarch64,linux-x64,linux-aarch64,macos-x64,macos-aarch64"
+apply(from = file("../../gradle/natives.gradle"))
