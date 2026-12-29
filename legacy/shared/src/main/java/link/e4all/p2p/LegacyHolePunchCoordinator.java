@@ -37,7 +37,7 @@ public final class LegacyHolePunchCoordinator {
     private static final JsonParser JSON_PARSER = new JsonParser();
 
     private static final long MAX_PUNCH_DELAY_MS = 2_000L;
-    private static final int DEFAULT_PUNCH_DURATION_MS = 12_000;
+    private static final int DEFAULT_PUNCH_DURATION_MS = 28_000;
     private static final int DEFAULT_PUNCH_INTERVAL_MS = 60;
     private static final int DEFAULT_STUN_TIMEOUT_MS = 1_500;
     private static final long PENDING_GUEST_TTL_MS = 30_000L;

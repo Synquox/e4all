@@ -52,7 +52,8 @@ public final class ConnectionCode {
             List<DirectCandidate> candidates,
             long createdAtMs,
             String errorMessage,
-            boolean passwordRequired
+            boolean passwordRequired,
+            String sessionId
     ) {
         public Parsed(
                 Kind kind,
@@ -63,7 +64,20 @@ public final class ConnectionCode {
                 long createdAtMs,
                 String errorMessage
         ) {
-            this(kind, rawInput, irohTicket, shortCode, candidates, createdAtMs, errorMessage, false);
+            this(kind, rawInput, irohTicket, shortCode, candidates, createdAtMs, errorMessage, false, null);
+        }
+
+        public Parsed(
+                Kind kind,
+                String rawInput,
+                String irohTicket,
+                String shortCode,
+                List<DirectCandidate> candidates,
+                long createdAtMs,
+                String errorMessage,
+                boolean passwordRequired
+        ) {
+            this(kind, rawInput, irohTicket, shortCode, candidates, createdAtMs, errorMessage, passwordRequired, null);
         }
 
         public boolean isValid() {
@@ -96,6 +110,16 @@ public final class ConnectionCode {
             long createdAtMs,
             boolean passwordRequired
     ) {
+        return encodeLongCode(rawIrohTicket, directCandidates, createdAtMs, passwordRequired, null);
+    }
+
+    public static String encodeLongCode(
+            String rawIrohTicket,
+            List<DirectCandidate> directCandidates,
+            long createdAtMs,
+            boolean passwordRequired,
+            String sessionId
+    ) {
         if (rawIrohTicket == null || rawIrohTicket.isBlank()) {
             throw new IllegalArgumentException("iroh ticket must not be blank");
         }
@@ -107,14 +131,18 @@ public final class ConnectionCode {
         if (hash >= 0) {
             ticket = ticket.substring(0, hash);
         }
+        String cleanSessionId = sanitizeSessionId(sessionId);
         boolean hasCandidates = directCandidates != null && !directCandidates.isEmpty();
-        if (!hasCandidates && !passwordRequired) {
+        if (!hasCandidates && !passwordRequired && cleanSessionId == null) {
             return PREFIX_V1 + ticket;
         }
         StringBuilder meta = new StringBuilder();
         meta.append("t=").append(createdAtMs > 0 ? createdAtMs : System.currentTimeMillis());
         if (passwordRequired) {
             meta.append(";p=1");
+        }
+        if (cleanSessionId != null) {
+            meta.append(";s=").append(cleanSessionId);
         }
         if (hasCandidates) {
             for (DirectCandidate c : directCandidates) {
@@ -125,6 +153,27 @@ public final class ConnectionCode {
         String encoded = Base64.getUrlEncoder().withoutPadding()
                 .encodeToString(meta.toString().getBytes(StandardCharsets.UTF_8));
         return PREFIX_V1 + ticket + "#" + encoded;
+    }
+
+    private static String sanitizeSessionId(String raw) {
+        if (raw == null) {
+            return null;
+        }
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty() || trimmed.length() > 128) {
+            return null;
+        }
+        for (int i = 0; i < trimmed.length(); i++) {
+            char c = trimmed.charAt(i);
+            boolean ok = (c >= 'a' && c <= 'z')
+                    || (c >= 'A' && c <= 'Z')
+                    || (c >= '0' && c <= '9')
+                    || c == '_' || c == '-';
+            if (!ok) {
+                return null;
+            }
+        }
+        return trimmed;
     }
 
     public static Parsed parse(String input) {
@@ -162,6 +211,7 @@ public final class ConnectionCode {
             List<DirectCandidate> candidates = new ArrayList<>();
             long createdAtMs = 0L;
             boolean passwordRequired = false;
+            String sessionId = null;
             if (metaPart != null && !metaPart.isEmpty()) {
                 try {
                     String decoded = new String(Base64.getUrlDecoder().decode(metaPart), StandardCharsets.UTF_8);
@@ -171,6 +221,8 @@ public final class ConnectionCode {
                             createdAtMs = Long.parseLong(part.substring(2));
                         } else if (part.equals("p=1")) {
                             passwordRequired = true;
+                        } else if (part.startsWith("s=")) {
+                            sessionId = sanitizeSessionId(part.substring(2));
                         } else if (part.startsWith("c=")) {
                             String[] fields = part.substring(2).split("\\|", 3);
                             if (fields.length == 3) {
@@ -192,10 +244,10 @@ public final class ConnectionCode {
                 return new Parsed(Kind.LONG_DIRECT, input, ticket, null,
                         Collections.unmodifiableList(candidates), createdAtMs,
                         "Long connection code appears stale (older than " + (maxAgeMs / 60_000L)
-                                + " minutes). Ask the host for a fresh share code.", passwordRequired);
+                                + " minutes). Ask the host for a fresh share code.", passwordRequired, sessionId);
             }
             return new Parsed(Kind.LONG_DIRECT, input, ticket, null,
-                    Collections.unmodifiableList(candidates), createdAtMs, null, passwordRequired);
+                    Collections.unmodifiableList(candidates), createdAtMs, null, passwordRequired, sessionId);
         }
 
         String shortCode = normalizeShortCode(trimmed);

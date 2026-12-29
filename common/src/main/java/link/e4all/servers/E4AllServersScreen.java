@@ -432,11 +432,11 @@ public class E4AllServersScreen extends Screen implements E4allBackgroundScreen 
             }
             if (entry.passwordRequired || parsed.passwordRequired()) {
                 ScreenWidgetHelper.setScreen(new ServerPasswordScreen(
-                        this, parsed.irohTicket(), null, entry.displayName(), entry.displayCode(),
+                        this, parsed.irohTicket(), parsed.sessionId(), entry.displayName(), entry.displayCode(),
                         entry.motd, entry.lastStatus));
                 return;
             }
-            startConnect(parsed.irohTicket(), entry.displayName(), null);
+            startConnect(parsed.irohTicket(), entry.displayName(), parsed.sessionId());
             return;
         }
 
@@ -493,7 +493,9 @@ public class E4AllServersScreen extends Screen implements E4allBackgroundScreen 
                 }
                 if (closed.get()) return;
                 boolean needsPassword = resolvedInvite.metadata().passwordRequired() || resolved.passwordRequired();
-                String sessionId = resolvedInvite.sessionId();
+                String rawSessionId = resolvedInvite.sessionId();
+                String sessionId = (rawSessionId == null || rawSessionId.isBlank())
+                        ? resolved.sessionId() : rawSessionId;
                 String displayName = fresh.displayName();
                 String codeLabel = fresh.displayCode();
                 String motd = fresh.motd;

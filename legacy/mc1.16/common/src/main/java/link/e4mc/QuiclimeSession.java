@@ -163,6 +163,7 @@ public class QuiclimeSession {
         }
         cachedTicket = sanitized;
         String shareCode = sanitized.startsWith("v1_") ? sanitized : "v1_" + sanitized;
+        shareCode = hostCoordinator.embedSessionId(shareCode);
         assignedDomain = shareCode;
         state = State.STARTED;
 

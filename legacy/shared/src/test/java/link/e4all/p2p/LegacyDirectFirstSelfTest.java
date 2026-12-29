@@ -52,6 +52,7 @@ public final class LegacyDirectFirstSelfTest {
         testHostInviteFrameErrorCodeCollision();
         testLegacyHostSessionCoordinatorOverWebSocket();
         testLegacyHostSessionCoordinatorOldWorkerHttpFallback();
+        testLongCodeSessionIdRoundTrip();
         System.out.println("PASS: " + passed + " legacy Direct First tests succeeded.");
     }
 
@@ -1202,6 +1203,29 @@ public final class LegacyDirectFirstSelfTest {
             } catch (Throwable ignored) {
             }
         }
+    }
+
+    private static void testLongCodeSessionIdRoundTrip() {
+        LegacyP2PConfig cfg = new LegacyP2PConfig("https://inv.example", "https://sig.example",
+                15_000, 2_000, "stun:stun.l.google.com:19302", false);
+        LegacyHostSessionCoordinator coordinator = new LegacyHostSessionCoordinator(cfg);
+        String embedded = coordinator.embedSessionId("v1_legacyTicket123");
+        assertTrue(embedded.startsWith("v1_legacyTicket123#"), "sessionId metadata appended");
+
+        link.e4all.dialtone.DialtoneTicketResolver.PendingTarget target =
+                link.e4all.dialtone.DialtoneTicketResolver.resolve(embedded, 25565, true, null);
+        assertTrue(target != null, "resolver returned target");
+        assertEq("legacyTicket123", target.ticket, "ticket extracted");
+        assertEq(coordinator.ensureSessionId(), target.sessionId, "sessionId round-tripped");
+
+        String badMeta = Base64.getUrlEncoder().withoutPadding()
+                .encodeToString("t=1;s=bad;p=1".getBytes(StandardCharsets.UTF_8));
+        link.e4all.dialtone.DialtoneTicketResolver.PendingTarget badTarget =
+                link.e4all.dialtone.DialtoneTicketResolver.resolve("v1_legacyTicketBad#" + badMeta, 25565, true, null);
+        assertTrue(badTarget != null, "bad meta still returns ticket");
+        assertEq("legacyTicketBad", badTarget.ticket, "bad meta ticket intact");
+        assertEq(null, badTarget.sessionId, "invalid sessionId rejected");
+        passed++;
     }
 
     private static void assertTrue(boolean cond, String msg) {

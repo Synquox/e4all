@@ -78,15 +78,18 @@ public final class DialtoneTicketResolver {
             cleanHost = cleanHost.substring(0, cleanHost.length() - 6);
         }
         if (cleanHost.startsWith("v1_")) {
-            String ticket = cleanHost.substring(3);
-            int hashIdx = ticket.indexOf('#');
+            String body = cleanHost.substring(3);
+            String ticket = body;
+            String sessionId = null;
+            int hashIdx = body.indexOf('#');
             if (hashIdx >= 0) {
-                ticket = ticket.substring(0, hashIdx);
+                ticket = body.substring(0, hashIdx);
+                sessionId = extractSessionId(body.substring(hashIdx + 1));
             }
             if (ticket.isEmpty()) {
                 return null;
             }
-            return new PendingTarget(ticket, false, cleanHost, port);
+            return new PendingTarget(ticket, sessionId, false, cleanHost, port);
         }
         String normalizedCode = normalizeShortCode(cleanHost);
         if (normalizedCode != null) {
@@ -107,14 +110,19 @@ public final class DialtoneTicketResolver {
                                 if (ticket.startsWith("v1_")) {
                                     ticket = ticket.substring(3);
                                 }
+                                String embeddedSessionId = null;
                                 int hashIdx = ticket.indexOf('#');
                                 if (hashIdx >= 0) {
+                                    embeddedSessionId = extractSessionId(ticket.substring(hashIdx + 1));
                                     ticket = ticket.substring(0, hashIdx);
                                 }
                                 if (!ticket.isEmpty()) {
                                     String sessionId = json.has("sessionId") && !json.get("sessionId").isJsonNull()
                                             ? json.get("sessionId").getAsString()
                                             : null;
+                                    if (sessionId == null || sessionId.trim().isEmpty()) {
+                                        sessionId = embeddedSessionId;
+                                    }
                                     DialtoneTicketCache.putTicket(normalizedCode, ticket, sessionId);
                                     return new PendingTarget(ticket, sessionId, false, cleanHost, port);
                                 }
@@ -135,6 +143,46 @@ public final class DialtoneTicketResolver {
             return null;
         }
         return null;
+    }
+
+    private static String extractSessionId(String metaPart) {
+        if (metaPart == null || metaPart.trim().isEmpty()) {
+            return null;
+        }
+        try {
+            byte[] decodedBytes = java.util.Base64.getUrlDecoder().decode(metaPart.trim());
+            String decoded = new String(decodedBytes, StandardCharsets.UTF_8);
+            String[] parts = decoded.split(";");
+            for (int i = 0; i < parts.length; i++) {
+                String part = parts[i];
+                if (part.startsWith("s=")) {
+                    return sanitizeSessionId(part.substring(2));
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static String sanitizeSessionId(String raw) {
+        if (raw == null) {
+            return null;
+        }
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty() || trimmed.length() > 128) {
+            return null;
+        }
+        for (int i = 0; i < trimmed.length(); i++) {
+            char c = trimmed.charAt(i);
+            boolean ok = (c >= 'a' && c <= 'z')
+                    || (c >= 'A' && c <= 'Z')
+                    || (c >= '0' && c <= '9')
+                    || c == '_' || c == '-';
+            if (!ok) {
+                return null;
+            }
+        }
+        return trimmed;
     }
 
     public static String normalizeShortCode(String host) {

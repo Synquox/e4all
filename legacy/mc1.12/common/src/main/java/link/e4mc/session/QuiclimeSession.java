@@ -152,6 +152,7 @@ public class QuiclimeSession implements E4mcSession {
         }
         cachedTicket = sanitized;
         String shareCode = sanitized.startsWith("v1_") ? sanitized : "v1_" + sanitized;
+        shareCode = hostCoordinator.embedSessionId(shareCode);
         assignedDomain = shareCode;
         state = State.STARTED;
 

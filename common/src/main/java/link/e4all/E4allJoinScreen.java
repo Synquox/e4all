@@ -156,11 +156,11 @@ public class E4allJoinScreen extends Screen implements E4allBackgroundScreen {
         }
         if (parsed.passwordRequired()) {
             ScreenWidgetHelper.setScreen(new ServerPasswordScreen(
-                    this.parent, ticket, null, displayName, entry.displayCode(),
+                    this.parent, ticket, parsed.sessionId(), displayName, entry.displayCode(),
                     entry.motd, entry.lastStatus));
             return;
         }
-        startConnect(ticket, displayName, null);
+        startConnect(ticket, displayName, parsed.sessionId());
     }
 
     private void startConnect(String ticket, String displayName, String sessionId) {
@@ -282,7 +282,9 @@ public class E4allJoinScreen extends Screen implements E4allBackgroundScreen {
                     ConnectionDiagnostics.recordHostCandidates(ticket, resolved.candidates());
                 }
                 boolean needsPassword = resolvedInvite.metadata().passwordRequired() || resolved.passwordRequired();
-                String sessionId = resolvedInvite.sessionId();
+                String rawSessionId = resolvedInvite.sessionId();
+                String sessionId = (rawSessionId == null || rawSessionId.isBlank())
+                        ? resolved.sessionId() : rawSessionId;
                 String displayName = entry.displayName();
                 String motd = entry.motd;
                 String statusLabel = entry.lastStatus;

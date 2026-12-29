@@ -221,7 +221,7 @@ public abstract class ConnectionMixin implements DialtoneConnectionExtensions {
         if (dialtoneAddress != null) {
             E4allClient.LOGGER.info("e4all: Dialtone ticket found; attempting direct-only P2P game connection");
             var ret = instance.connect(dialtoneAddress);
-            return e4all$withDirectOnlyFailure(ret, dialtoneAddress.actualAddress);
+            return e4all$withDirectOnlyFailure(instance, dialtoneAddress, ret);
         } else {
             return operation.call(instance, inetHost, inetPort);
         }
@@ -233,136 +233,252 @@ public abstract class ConnectionMixin implements DialtoneConnectionExtensions {
         if (dialtoneAddress != null) {
             E4allClient.LOGGER.info("e4all: Dialtone ticket found; attempting direct-only P2P game connection");
             var ret = instance.connect(dialtoneAddress);
-            return e4all$withDirectOnlyFailure(ret, dialtoneAddress.actualAddress);
+            return e4all$withDirectOnlyFailure(instance, dialtoneAddress, ret);
         } else {
             return operation.call(instance, remoteAddress);
         }
     }
 
     @Unique
-    private static ChannelFuture e4all$withDirectOnlyFailure(ChannelFuture directFuture, String ticket) {
+    private static ChannelFuture e4all$withDirectOnlyFailure(
+            Bootstrap bootstrap,
+            DialtoneAddress dialtoneAddress,
+            ChannelFuture directFuture
+    ) {
         e4mc$originalChannelClass.remove();
         e4mc$originalGroup.remove();
         e4mc$originalHandler.remove();
-        final long contextId = link.e4all.p2p.GuestJoinAttempt.contextForTicket(ticket);
-        EventLoop eventLoop = directFuture.channel().eventLoop();
-        DefaultChannelPromise result = new DefaultChannelPromise(directFuture.channel(), eventLoop);
-        java.util.concurrent.atomic.AtomicBoolean timedOut = new java.util.concurrent.atomic.AtomicBoolean(false);
+        final String ticket = dialtoneAddress.actualAddress;
+        final String alpn = dialtoneAddress.alpn;
+        final char[] savedPassword = dialtoneAddress.authPassword == null ? null : dialtoneAddress.authPassword.clone();
+        final long initialContextId = link.e4all.p2p.GuestJoinAttempt.contextForTicket(ticket);
+        final EventLoop eventLoop = directFuture.channel().eventLoop();
+        final DefaultChannelPromise result = new DefaultChannelPromise(directFuture.channel(), eventLoop);
+        final java.util.concurrent.atomic.AtomicBoolean finalized = new java.util.concurrent.atomic.AtomicBoolean(false);
+        final java.util.concurrent.atomic.AtomicBoolean passwordWiped = new java.util.concurrent.atomic.AtomicBoolean(false);
+        final java.util.concurrent.atomic.AtomicLong activeContextId = new java.util.concurrent.atomic.AtomicLong(initialContextId);
+        final java.util.concurrent.atomic.AtomicReference<ChannelFuture> activeFuture =
+                new java.util.concurrent.atomic.AtomicReference<>(directFuture);
+        final java.util.concurrent.atomic.AtomicReference<java.util.concurrent.ScheduledFuture<?>> activeTimeout =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        final java.util.concurrent.atomic.AtomicReference<Throwable> lastFailure =
+                new java.util.concurrent.atomic.AtomicReference<>();
         long configuredTimeoutMs = 15_000L;
         try {
             configuredTimeoutMs = Math.max(1_000L, Math.min(120_000L,
                     Config.INSTANCE.directConnectTimeoutMs.value()));
         } catch (Throwable ignored) {}
-        final long connectTimeoutMs = contextId > 0L
-                ? link.e4all.p2p.GuestJoinAttempt.transportTimeoutMs(contextId, configuredTimeoutMs)
-                : configuredTimeoutMs;
-        java.util.concurrent.ScheduledFuture<?> timeout = eventLoop.schedule(() -> {
-            if (directFuture.isDone() || result.isDone()) {
+        final long baseTimeoutMs = configuredTimeoutMs;
+
+        final Runnable wipePassword = () -> {
+            if (savedPassword != null && passwordWiped.compareAndSet(false, true)) {
+                java.util.Arrays.fill(savedPassword, '\0');
+            }
+        };
+
+        final java.util.function.BiConsumer<Throwable, Boolean> cleanupAndFail = (failure, cancelled) -> {
+            if (!finalized.compareAndSet(false, true)) {
                 return;
             }
-            timedOut.set(true);
-            link.e4all.p2p.ConnectionDiagnostics.Diagnosis diagnosis =
-                    link.e4all.p2p.ConnectionDiagnostics.diagnoseForTicket(ticket, null, true);
-            link.e4all.p2p.ConnectionDiagnostics.clearContext(ticket);
-            E4allClient.LOGGER.warn("e4all: Direct P2P connection timed out after {} ms (reason={}, relays are disabled).",
-                    connectTimeoutMs, diagnosis.reason());
-            // fail promise before closing so ConnectScreen doesn't hit an NPE on ClosedChannelException
-            result.tryFailure(new java.io.IOException(diagnosis.message()));
-            if (contextId > 0L) {
-                link.e4all.p2p.GuestJoinAttempt.unbindTicket(ticket, contextId);
-                link.e4all.p2p.GuestJoinAttempt.transportFailed(
-                        contextId, link.e4all.p2p.JoinStateMachine.FailureKind.TIMEOUT);
+            java.util.concurrent.ScheduledFuture<?> oldTimeout = activeTimeout.getAndSet(null);
+            if (oldTimeout != null) {
+                try { oldTimeout.cancel(false); } catch (Throwable ignored) {}
             }
-            try {
-                directFuture.cancel(false);
-                directFuture.channel().close();
-            } catch (Throwable ignored) {}
-        }, connectTimeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS);
-        if (contextId > 0L) {
-            link.e4all.p2p.GuestJoinAttempt.registerTransportCanceler(contextId, () -> {
-                if (result.isDone()) {
-                    return;
-                }
-                link.e4all.p2p.ConnectionDiagnostics.clearContext(ticket);
+            long ctx = activeContextId.getAndSet(0L);
+            if (ctx > 0L) {
+                link.e4all.p2p.GuestJoinAttempt.unbindTicket(ticket, ctx);
+            }
+            Throwable toReport = failure;
+            if (toReport == null && !cancelled) {
+                link.e4all.p2p.ConnectionDiagnostics.Diagnosis diagnosis =
+                        link.e4all.p2p.ConnectionDiagnostics.diagnoseForTicket(ticket, null, true);
+                toReport = new java.io.IOException(diagnosis.message());
+            }
+            link.e4all.p2p.ConnectionDiagnostics.clearContext(ticket);
+            link.e4all.p2p.HolePunchCoordinator.clearPendingGuestPunch(ticket);
+            wipePassword.run();
+            if (cancelled) {
                 result.tryFailure(new java.io.IOException(e4all$tr(
                         "text.e4all_minecraft.direct.cancelled",
                         "Connection cancelled.")));
+            } else {
+                result.tryFailure(toReport);
+            }
+            ChannelFuture current = activeFuture.get();
+            if (current != null) {
                 try {
-                    directFuture.cancel(false);
-                    directFuture.channel().close();
+                    current.cancel(false);
+                    current.channel().close();
                 } catch (Throwable ignored) {}
-            });
+            }
+        };
+
+        final class RunBinder {
+            void bind(long runContextId, int runIndex, ChannelFuture runFuture) {
+                if (finalized.get() || result.isDone()) {
+                    try {
+                        runFuture.cancel(false);
+                        runFuture.channel().close();
+                    } catch (Throwable ignored) {}
+                    return;
+                }
+                activeContextId.set(runContextId);
+                activeFuture.set(runFuture);
+                if (runContextId > 0L) {
+                    link.e4all.p2p.GuestJoinAttempt.bindTicket(ticket, runContextId);
+                }
+                final long connectTimeoutMs = runContextId > 0L
+                        ? link.e4all.p2p.GuestJoinAttempt.transportTimeoutMs(runContextId, baseTimeoutMs)
+                        : baseTimeoutMs;
+                final java.util.concurrent.atomic.AtomicBoolean runDone = new java.util.concurrent.atomic.AtomicBoolean(false);
+                java.util.concurrent.ScheduledFuture<?> timeout = eventLoop.schedule(() -> {
+                    if (!runDone.compareAndSet(false, true) || finalized.get() || runFuture.isDone() || result.isDone()) {
+                        return;
+                    }
+                    link.e4all.p2p.ConnectionDiagnostics.Diagnosis diagnosis =
+                            link.e4all.p2p.ConnectionDiagnostics.diagnoseForTicket(ticket, null, true);
+                    Throwable timeoutError = new java.io.IOException(diagnosis.message());
+                    lastFailure.set(timeoutError);
+                    boolean canRetryInPlace = runContextId > 0L && runIndex == 1 && !runFuture.channel().isActive();
+                    E4allClient.LOGGER.warn("e4all: Direct P2P connection timed out after {} ms (attempt={}, reason={}, relays are disabled).",
+                            connectTimeoutMs, runIndex, diagnosis.reason());
+                    try {
+                        runFuture.cancel(false);
+                        runFuture.channel().close();
+                    } catch (Throwable ignored) {}
+                    if (canRetryInPlace) {
+                        link.e4all.p2p.GuestJoinAttempt.transportFailed(
+                                runContextId, link.e4all.p2p.JoinStateMachine.FailureKind.TIMEOUT);
+                    } else {
+                        cleanupAndFail.accept(timeoutError, false);
+                        if (runContextId > 0L) {
+                            link.e4all.p2p.GuestJoinAttempt.transportFailed(
+                                    runContextId, link.e4all.p2p.JoinStateMachine.FailureKind.TIMEOUT);
+                        }
+                    }
+                }, connectTimeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS);
+                java.util.concurrent.ScheduledFuture<?> previousTimeout = activeTimeout.getAndSet(timeout);
+                if (previousTimeout != null && previousTimeout != timeout) {
+                    try { previousTimeout.cancel(false); } catch (Throwable ignored) {}
+                }
+
+                runFuture.addListener(f -> {
+                    if (!runDone.compareAndSet(false, true)) {
+                        return;
+                    }
+                    try {
+                        if (!timeout.isDone()) timeout.cancel(false);
+                    } catch (Throwable ignored) {}
+                    if (f.isSuccess()) {
+                        if (!finalized.compareAndSet(false, true)) {
+                            try { runFuture.channel().close(); } catch (Throwable ignored) {}
+                            return;
+                        }
+                        long ctx = activeContextId.getAndSet(0L);
+                        link.e4all.p2p.ConnectionDiagnostics.clearContext(ticket);
+                        link.e4all.p2p.HolePunchCoordinator.clearPendingGuestPunch(ticket);
+                        wipePassword.run();
+                        if (runIndex == 2) {
+                            E4allClient.LOGGER.info("e4all: signaling-assisted direct P2P game connection established");
+                        } else {
+                            E4allClient.LOGGER.info("e4all: direct P2P game connection established");
+                        }
+                        result.trySuccess();
+                        if (ctx > 0L) {
+                            link.e4all.p2p.GuestJoinAttempt.unbindTicket(ticket, ctx);
+                            link.e4all.p2p.GuestJoinAttempt.transportSucceeded(ctx);
+                        }
+                        return;
+                    }
+                    if (finalized.get() || result.isDone()) {
+                        return;
+                    }
+                    Throwable cause = f.cause();
+                    boolean cancelled = f.isCancelled();
+                    String rawDetail = e4all$describeConnectFailure(cause);
+                    link.e4all.p2p.ConnectionDiagnostics.Diagnosis diagnosis =
+                            link.e4all.p2p.ConnectionDiagnostics.diagnoseForTicket(ticket, cause, false);
+                    String userMessage = e4all$pickUserConnectError(cause, rawDetail, diagnosis);
+                    Throwable wrapped = cancelled ? null : e4all$wrapWithUserMessage(cause, userMessage);
+                    if (wrapped != null) {
+                        lastFailure.set(wrapped);
+                    }
+                    link.e4all.p2p.JoinStateMachine.FailureKind kind = cancelled
+                            ? link.e4all.p2p.JoinStateMachine.FailureKind.CANCELLED
+                            : link.e4all.p2p.GuestJoinAttempt.classifyFailure(cause, false, diagnosis);
+                    boolean canRetryInPlace = runContextId > 0L
+                            && runIndex == 1
+                            && !cancelled
+                            && kind.automaticFallbackEligible()
+                            && !runFuture.channel().isActive();
+                    E4allClient.LOGGER.warn("e4all: direct P2P connection failed (attempt={}, reason={}, relays are disabled): {}",
+                            runIndex, diagnosis.reason(), rawDetail);
+                    try {
+                        runFuture.channel().close();
+                    } catch (Throwable ignored) {}
+                    if (canRetryInPlace) {
+                        link.e4all.p2p.GuestJoinAttempt.transportFailed(runContextId, kind);
+                    } else {
+                        cleanupAndFail.accept(wrapped, cancelled);
+                        if (runContextId > 0L) {
+                            link.e4all.p2p.GuestJoinAttempt.transportFailed(runContextId, kind);
+                        }
+                    }
+                });
+            }
         }
-        // ConnectScreen cancels the returned promise directly (channelFuture.cancel(true))
-        // rather than notifying our screens' onClose(). Forward external cancellation to
-        // the orchestrator so we get a single CANCELLED outcome and never trigger signaling.
+
+        final RunBinder binder = new RunBinder();
+
         result.addListener(rf -> {
             if (!rf.isCancelled()) {
                 return;
             }
-            try {
-                if (!timeout.isDone()) timeout.cancel(false);
-            } catch (Throwable ignored) {}
-            link.e4all.p2p.ConnectionDiagnostics.clearContext(ticket);
-            if (contextId > 0L) {
-                link.e4all.p2p.GuestJoinAttempt.unbindTicket(ticket, contextId);
-                link.e4all.p2p.GuestJoinAttempt.cancelContext(contextId);
-            }
-            try {
-                directFuture.cancel(false);
-                directFuture.channel().close();
-            } catch (Throwable ignored) {}
-        });
-        directFuture.addListener(f -> {
-            try {
-                if (!timeout.isDone()) timeout.cancel(false);
-            } catch (Throwable ignored) {}
-            if (f.isSuccess()) {
-                link.e4all.p2p.ConnectionDiagnostics.clearContext(ticket);
-                if (timedOut.get() || result.isDone()) {
-                    try {
-                        directFuture.channel().close();
-                    } catch (Throwable ignored) {}
-                    return;
-                }
-                E4allClient.LOGGER.info("e4all: direct P2P game connection established");
-                result.trySuccess();
-                if (contextId > 0L) {
-                    link.e4all.p2p.GuestJoinAttempt.unbindTicket(ticket, contextId);
-                    link.e4all.p2p.GuestJoinAttempt.transportSucceeded(contextId);
-                }
-            } else {
-                if (timedOut.get() || result.isDone()) {
-                    return;
-                }
-                Throwable cause = f.cause();
-                boolean cancelled = f.isCancelled();
-                String rawDetail = e4all$describeConnectFailure(cause);
-                link.e4all.p2p.ConnectionDiagnostics.Diagnosis diagnosis =
-                        link.e4all.p2p.ConnectionDiagnostics.diagnoseForTicket(ticket, cause, false);
-                link.e4all.p2p.ConnectionDiagnostics.clearContext(ticket);
-                String userMessage = e4all$pickUserConnectError(cause, rawDetail, diagnosis);
-                E4allClient.LOGGER.warn("e4all: direct P2P connection failed (reason={}, relays are disabled): {}",
-                        diagnosis.reason(), rawDetail);
-                if (cancelled) {
-                    result.tryFailure(new java.io.IOException(e4all$tr(
-                            "text.e4all_minecraft.direct.cancelled",
-                            "Connection cancelled.")));
-                } else {
-                    result.tryFailure(e4all$wrapWithUserMessage(cause, userMessage));
-                }
-                if (contextId > 0L) {
-                    link.e4all.p2p.JoinStateMachine.FailureKind kind = cancelled
-                            ? link.e4all.p2p.JoinStateMachine.FailureKind.CANCELLED
-                            : link.e4all.p2p.GuestJoinAttempt.classifyFailure(cause, false, diagnosis);
-                    link.e4all.p2p.GuestJoinAttempt.unbindTicket(ticket, contextId);
-                    link.e4all.p2p.GuestJoinAttempt.transportFailed(contextId, kind);
-                }
-                try {
-                    directFuture.channel().close();
-                } catch (Throwable ignored) {}
+            long ctx = activeContextId.get();
+            cleanupAndFail.accept(null, true);
+            if (ctx > 0L) {
+                link.e4all.p2p.GuestJoinAttempt.cancelContext(ctx);
             }
         });
+
+        binder.bind(initialContextId, 1, directFuture);
+
+        if (initialContextId > 0L) {
+            link.e4all.p2p.GuestJoinAttempt.registerInPlaceTransport(
+                    initialContextId,
+                    new link.e4all.p2p.GuestJoinAttempt.InPlaceTransport() {
+                        @Override
+                        public void retry(long newContextId) {
+                            Runnable launch = () -> {
+                                if (finalized.get() || result.isDone()) {
+                                    link.e4all.p2p.GuestJoinAttempt.transportLaunchFailed(
+                                            newContextId, link.e4all.p2p.JoinStateMachine.FailureKind.CANCELLED);
+                                    return;
+                                }
+                                long oldCtx = activeContextId.get();
+                                if (oldCtx > 0L && oldCtx != newContextId) {
+                                    link.e4all.p2p.GuestJoinAttempt.unbindTicket(ticket, oldCtx);
+                                }
+                                long remaining = link.e4all.p2p.GuestJoinAttempt.transportTimeoutMs(newContextId, baseTimeoutMs);
+                                E4allClient.LOGGER.info("e4all: retrying direct P2P connection in-place with signaling-assisted candidates (remaining budget={} ms)",
+                                        remaining);
+                                DialtoneAddress retryAddr = new DialtoneAddress(ticket, alpn, savedPassword);
+                                ChannelFuture secondFuture = bootstrap.connect(retryAddr);
+                                binder.bind(newContextId, 2, secondFuture);
+                            };
+                            if (eventLoop.inEventLoop()) {
+                                launch.run();
+                            } else {
+                                eventLoop.execute(launch);
+                            }
+                        }
+
+                        @Override
+                        public void fail(boolean cancelled) {
+                            cleanupAndFail.accept(lastFailure.get(), cancelled);
+                        }
+                    });
+        }
         return result;
     }
 

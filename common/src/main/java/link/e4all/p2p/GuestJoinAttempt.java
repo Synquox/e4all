@@ -24,7 +24,14 @@ public final class GuestJoinAttempt {
     private static final AtomicLong NEXT_CONTEXT_ID = new AtomicLong(1000L);
     private static final Map<Long, ActiveTransport> ACTIVE_TRANSPORTS = new ConcurrentHashMap<>();
     private static final Map<Long, Runnable> TRANSPORT_CANCELERS = new ConcurrentHashMap<>();
+    private static final Map<Long, GuestJoinAttempt> IN_PLACE_ATTEMPTS = new ConcurrentHashMap<>();
     private static final Map<String, Long> ACTIVE_CONTEXT_BY_TICKET = new ConcurrentHashMap<>();
+
+    public interface InPlaceTransport {
+        void retry(long newContextId);
+
+        void fail(boolean cancelled);
+    }
 
     public interface RunLauncher {
         void launch(long contextId, int runIndex, GuestJoinAttempt attempt);
@@ -66,6 +73,9 @@ public final class GuestJoinAttempt {
         boolean startSignaling;
         boolean startAdditional;
         long additionalContextId;
+        InPlaceTransport inPlaceRetry;
+        InPlaceTransport inPlaceFail;
+        boolean inPlaceFailCancelled;
         boolean launchInitial;
         long initialContextId;
         int initialRunIndex;
@@ -84,6 +94,8 @@ public final class GuestJoinAttempt {
     private ScheduledFuture<?> thresholdTask;
     private ScheduledFuture<?> budgetTask;
     private long currentContextId;
+    private long inPlaceContextId;
+    private InPlaceTransport activeInPlaceTransport;
     private long signalingStartedNanos = -1L;
     private boolean terminalNotified;
     private boolean outcomeRecorded;
@@ -221,10 +233,49 @@ public final class GuestJoinAttempt {
             return;
         }
         ActiveTransport active = ACTIVE_TRANSPORTS.get(contextId);
-        if (active == null) {
+        if (active != null) {
+            active.attempt().cancel();
             return;
         }
-        active.attempt().cancel();
+        GuestJoinAttempt inPlace = IN_PLACE_ATTEMPTS.get(contextId);
+        if (inPlace != null) {
+            inPlace.cancel();
+        }
+    }
+
+    public static void registerInPlaceTransport(long contextId, InPlaceTransport transport) {
+        if (contextId <= 0L || transport == null) {
+            return;
+        }
+        ActiveTransport active = ACTIVE_TRANSPORTS.get(contextId);
+        if (active == null) {
+            transport.fail(false);
+            return;
+        }
+        active.attempt().attachInPlaceTransport(contextId, transport);
+    }
+
+    private void attachInPlaceTransport(long contextId, InPlaceTransport transport) {
+        boolean failNow = false;
+        boolean failCancelled = false;
+        synchronized (lock) {
+            if (machine.isTerminal()) {
+                failNow = true;
+                failCancelled = machine.state() == JoinState.CANCELLED;
+            } else if (contextId == currentContextId) {
+                activeInPlaceTransport = transport;
+                inPlaceContextId = contextId;
+                IN_PLACE_ATTEMPTS.put(contextId, this);
+            } else {
+                failNow = true;
+            }
+        }
+        if (failNow) {
+            try {
+                transport.fail(failCancelled);
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     public static void registerTransportCanceler(long contextId, Runnable canceler) {
@@ -475,6 +526,17 @@ public final class GuestJoinAttempt {
                 }
                 currentContextId = 0L;
             }
+            if (inPlaceContextId > 0L) {
+                IN_PLACE_ATTEMPTS.remove(inPlaceContextId, this);
+                inPlaceContextId = 0L;
+            }
+            InPlaceTransport pendingFail = activeInPlaceTransport;
+            activeInPlaceTransport = null;
+            if (pendingFail != null && step.state() != JoinState.CONNECTED) {
+                plan.inPlaceFail = pendingFail;
+                plan.inPlaceFailCancelled = step.state() == JoinState.CANCELLED;
+                plan.cancelTransportContextId = 0L;
+            }
             if (!terminalNotified) {
                 terminalNotified = true;
                 JoinOutcome outcome = buildOutcomeLocked(step);
@@ -506,8 +568,17 @@ public final class GuestJoinAttempt {
             currentContextId = NEXT_CONTEXT_ID.incrementAndGet();
             ACTIVE_TRANSPORTS.put(currentContextId, new ActiveTransport(currentContextId, this, 2));
             JoinMetrics.INSTANCE.automaticAdditionalRunStarted();
-            plan.startAdditional = true;
             plan.additionalContextId = currentContextId;
+            if (activeInPlaceTransport != null) {
+                if (inPlaceContextId > 0L) {
+                    IN_PLACE_ATTEMPTS.remove(inPlaceContextId, this);
+                }
+                inPlaceContextId = currentContextId;
+                IN_PLACE_ATTEMPTS.put(currentContextId, this);
+                plan.inPlaceRetry = activeInPlaceTransport;
+            } else {
+                plan.startAdditional = true;
+            }
             lastDispatchedState = JoinState.CONNECTING;
             if (!plan.states.contains(JoinState.CONNECTING)) {
                 plan.states.add(JoinState.CONNECTING);
@@ -540,6 +611,12 @@ public final class GuestJoinAttempt {
     }
 
     private void executePlan(Plan plan, Object ignored) {
+        if (plan.inPlaceFail != null) {
+            try {
+                plan.inPlaceFail.fail(plan.inPlaceFailCancelled);
+            } catch (Throwable ignored2) {
+            }
+        }
         if (plan.cancelTransportContextId > 0L) {
             long ctx = plan.cancelTransportContextId;
             Runnable canceler = TRANSPORT_CANCELERS.remove(ctx);
@@ -556,7 +633,13 @@ public final class GuestJoinAttempt {
         if (plan.launchInitial) {
             launchRun(plan.initialContextId, plan.initialRunIndex);
         }
-        if (plan.startAdditional) {
+        if (plan.inPlaceRetry != null) {
+            try {
+                plan.inPlaceRetry.retry(plan.additionalContextId);
+            } catch (Throwable t) {
+                transportLaunchFailed(plan.additionalContextId, JoinStateMachine.FailureKind.START_FAILURE);
+            }
+        } else if (plan.startAdditional) {
             launchRun(plan.additionalContextId, 2);
         }
         if (plan.startSignaling) {

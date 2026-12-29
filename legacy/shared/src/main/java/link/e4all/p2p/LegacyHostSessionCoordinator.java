@@ -50,6 +50,39 @@ public final class LegacyHostSessionCoordinator implements AutoCloseable {
         return "s_" + Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
     }
 
+    public String ensureSessionId() {
+        if (config == null || config.signalingServiceUrl == null || config.signalingServiceUrl.trim().isEmpty()) {
+            return null;
+        }
+        synchronized (lock) {
+            if (this.sessionId == null) {
+                this.sessionId = generateSessionId();
+            }
+            return this.sessionId;
+        }
+    }
+
+    public String embedSessionId(String rawShareCode) {
+        if (rawShareCode == null || rawShareCode.trim().isEmpty()) {
+            return rawShareCode;
+        }
+        String base = rawShareCode.trim();
+        if (!base.startsWith("v1_")) {
+            base = "v1_" + base;
+        }
+        if (base.indexOf('#') >= 0) {
+            return base;
+        }
+        String sid = ensureSessionId();
+        if (sid == null || sid.trim().isEmpty()) {
+            return base;
+        }
+        String meta = "t=" + System.currentTimeMillis() + ";s=" + sid.trim();
+        String encoded = Base64.getUrlEncoder().withoutPadding()
+                .encodeToString(meta.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        return base + "#" + encoded;
+    }
+
     public RegistrationResult startOrUpdate(String shareCode, Endpoint endpoint) {
         if (closed.get() || config == null) {
             return new RegistrationResult(null, null, null, false);

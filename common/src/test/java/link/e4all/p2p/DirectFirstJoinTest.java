@@ -442,4 +442,141 @@ class DirectFirstJoinTest {
         }
         assertTrue(prevMedian > 0);
     }
+
+    @Test
+    void inPlaceRetryDoesNotRelaunchConnectScreen() throws Exception {
+        AtomicInteger launchCount = new AtomicInteger();
+        AtomicInteger retryCount = new AtomicInteger();
+        AtomicInteger failCount = new AtomicInteger();
+        AtomicLong run1Ctx = new AtomicLong();
+        AtomicLong run2Ctx = new AtomicLong();
+        CountDownLatch sigDone = new CountDownLatch(1);
+        CountDownLatch retried = new CountDownLatch(1);
+        CountDownLatch done = new CountDownLatch(1);
+        AtomicReference<GuestJoinAttempt.JoinOutcome> outcomeRef = new AtomicReference<>();
+
+        GuestJoinAttempt attempt = new GuestJoinAttempt(
+                20L,
+                2_000L,
+                true,
+                (ctxId, runIndex, ignored) -> {
+                    launchCount.incrementAndGet();
+                    run1Ctx.set(ctxId);
+                    GuestJoinAttempt.registerInPlaceTransport(ctxId, new GuestJoinAttempt.InPlaceTransport() {
+                        @Override
+                        public void retry(long newContextId) {
+                            retryCount.incrementAndGet();
+                            run2Ctx.set(newContextId);
+                            retried.countDown();
+                        }
+
+                        @Override
+                        public void fail(boolean cancelled) {
+                            failCount.incrementAndGet();
+                        }
+                    });
+                },
+                (ignored, callback, stillNeeded) -> {
+                    callback.complete(true, false);
+                    sigDone.countDown();
+                },
+                new GuestJoinAttempt.Listener() {
+                    @Override
+                    public void onStateChanged(JoinState state) {}
+
+                    @Override
+                    public void onTerminal(GuestJoinAttempt.JoinOutcome outcome) {
+                        outcomeRef.set(outcome);
+                        done.countDown();
+                    }
+                });
+
+        attempt.startDirect();
+        assertTrue(sigDone.await(2, TimeUnit.SECONDS));
+        assertEquals(1, launchCount.get());
+
+        GuestJoinAttempt.transportFailed(run1Ctx.get(), JoinStateMachine.FailureKind.TIMEOUT);
+        assertTrue(retried.await(2, TimeUnit.SECONDS));
+        assertEquals(1, launchCount.get(), "launcher must only be called once for Run 1");
+        assertEquals(1, retryCount.get(), "Run 2 must use in-place retry");
+        assertEquals(0, failCount.get());
+        assertNotEquals(run1Ctx.get(), run2Ctx.get());
+
+        GuestJoinAttempt.transportSucceeded(run2Ctx.get());
+        assertTrue(done.await(2, TimeUnit.SECONDS));
+        assertNotNull(outcomeRef.get());
+        assertTrue(outcomeRef.get().success());
+        assertTrue(outcomeRef.get().usedSignaling());
+    }
+
+    @Test
+    void inPlaceCancelWhileWaitingForSignalingNotifiesFailureOnce() throws Exception {
+        AtomicInteger failCount = new AtomicInteger();
+        AtomicBoolean failCancelled = new AtomicBoolean(false);
+        AtomicLong run1Ctx = new AtomicLong();
+        CountDownLatch sigStarted = new CountDownLatch(1);
+        CountDownLatch done = new CountDownLatch(1);
+        AtomicReference<GuestJoinAttempt.SignalingCallback> sigCallback = new AtomicReference<>();
+        AtomicReference<GuestJoinAttempt.JoinOutcome> outcomeRef = new AtomicReference<>();
+
+        GuestJoinAttempt attempt = new GuestJoinAttempt(
+                5_000L,
+                5_000L,
+                true,
+                (ctxId, runIndex, ignored) -> {
+                    run1Ctx.set(ctxId);
+                    GuestJoinAttempt.registerInPlaceTransport(ctxId, new GuestJoinAttempt.InPlaceTransport() {
+                        @Override
+                        public void retry(long newContextId) {
+                            org.junit.jupiter.api.Assertions.fail("must not retry after cancel");
+                        }
+
+                        @Override
+                        public void fail(boolean cancelled) {
+                            failCount.incrementAndGet();
+                            failCancelled.set(cancelled);
+                        }
+                    });
+                },
+                (ignored, callback, stillNeeded) -> {
+                    sigCallback.set(callback);
+                    sigStarted.countDown();
+                },
+                new GuestJoinAttempt.Listener() {
+                    @Override
+                    public void onStateChanged(JoinState state) {}
+
+                    @Override
+                    public void onTerminal(GuestJoinAttempt.JoinOutcome outcome) {
+                        outcomeRef.set(outcome);
+                        done.countDown();
+                    }
+                });
+
+        attempt.startDirect();
+        GuestJoinAttempt.transportFailed(run1Ctx.get(), JoinStateMachine.FailureKind.RETRYABLE);
+        assertTrue(sigStarted.await(2, TimeUnit.SECONDS));
+        assertEquals(0, failCount.get());
+
+        GuestJoinAttempt.cancelContext(run1Ctx.get());
+        assertTrue(done.await(2, TimeUnit.SECONDS));
+        assertEquals(1, failCount.get());
+        assertTrue(failCancelled.get());
+        assertEquals(JoinState.CANCELLED, outcomeRef.get().state());
+
+        sigCallback.get().complete(true, false);
+        assertEquals(1, failCount.get());
+    }
+
+    @Test
+    void clearPendingGuestPunchOnlyClearsMatchingTicket() {
+        long now = System.currentTimeMillis();
+        HolePunchCoordinator.stashPendingGuestPunch("ticket-a", new String[]{"203.0.113.1:1234"}, now);
+        HolePunchCoordinator.clearPendingGuestPunch("ticket-b");
+        assertEquals(1, HolePunchCoordinator.consumePendingHostAddrs("ticket-a").length);
+
+        HolePunchCoordinator.stashPendingGuestPunch("ticket-a", new String[]{"203.0.113.1:1234"}, now);
+        HolePunchCoordinator.clearPendingGuestPunch("ticket-a");
+        assertEquals(0, HolePunchCoordinator.consumePendingHostAddrs("ticket-a").length);
+    }
 }

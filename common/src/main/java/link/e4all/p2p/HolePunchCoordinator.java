@@ -39,7 +39,7 @@ public final class HolePunchCoordinator {
     private static final Logger LOGGER = LoggerFactory.getLogger("e4all");
     private static final SecureRandom RNG = new SecureRandom();
     private static final long MAX_PUNCH_DELAY_MS = 2000L;
-    private static final int DEFAULT_PUNCH_DURATION_MS = 12000;
+    private static final int DEFAULT_PUNCH_DURATION_MS = 28000;
     private static final int DEFAULT_PUNCH_INTERVAL_MS = 60;
     private static final int DEFAULT_STUN_TIMEOUT_MS = 1500;
     private static final long WS_PING_INTERVAL_MS = 20_000L;
@@ -226,6 +226,16 @@ public final class HolePunchCoordinator {
             return new String[0];
         }
         return pending.hostAddrs();
+    }
+
+    public static void clearPendingGuestPunch(String ticket) {
+        if (ticket == null) {
+            return;
+        }
+        PendingGuestPunch current = PENDING_GUEST.get();
+        if (current != null && ticket.equals(current.ticket())) {
+            PENDING_GUEST.compareAndSet(current, null);
+        }
     }
 
     public static String[] toStunServerStrings(String rawConfig) {

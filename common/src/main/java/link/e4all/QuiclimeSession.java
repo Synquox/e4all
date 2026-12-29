@@ -357,12 +357,23 @@ public class QuiclimeSession {
         if (longCodeCreatedAtMs <= 0L) {
             longCodeCreatedAtMs = System.currentTimeMillis();
         }
+        String advertisedSessionId = hasSignalingServiceUrl() ? this.signalingSessionId : null;
         return ConnectionCode.encodeLongCode(
                 ticket,
                 discoveredCandidates,
                 longCodeCreatedAtMs,
-                passwordAuthGate != null
+                passwordAuthGate != null,
+                advertisedSessionId
         );
+    }
+
+    private static boolean hasSignalingServiceUrl() {
+        try {
+            String url = Config.INSTANCE.signalingServiceUrl.value();
+            return url != null && !url.isBlank();
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     private void onDirectTicket(String rawTicket) {
@@ -382,13 +393,17 @@ public class QuiclimeSession {
             return;
         }
         cachedTicket = sanitized;
-        String shareCode = encodeShareCode(sanitized);
-        assignedDomain = shareCode;
-        state = State.STARTED;
 
         boolean first = signalingInitialized.compareAndSet(false, true);
         if (first) {
             this.signalingSessionId = generateSessionId();
+        }
+
+        String shareCode = encodeShareCode(sanitized);
+        assignedDomain = shareCode;
+        state = State.STARTED;
+
+        if (first) {
             publishHostCandidatesAsync(this.signalingSessionId, discoveredCandidates);
         }
 
