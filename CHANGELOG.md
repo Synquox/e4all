@@ -1,6 +1,11 @@
 # Changelog
 
 
+## 3.0.0-beta.3
+
+* Fixed a startup crash on Forge 1.20.1 (and other Mixin 0.8.5 setups) where `ConnectionMixin` failed to apply because of a `char[].clone()` call. Moved that connect helper out of the mixin so it loads cleanly again.
+
+
 ## 3.0.0
 
 * Switched to direct-only P2P (no more relays, brokers, or relay fallback). Both host and guests need e4all installed now.
